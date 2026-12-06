@@ -1,10 +1,13 @@
 """Chess: /chess (vs the bot) or /chess @user / reply (vs a player).
 
-The board is the inline keyboard: tap a piece -> it turns green and its legal squares show a blue dot
-(captures turn red) -> tap a dot to move. Under the board: Flip Board / Undo / Finish Game and, as the very last
-row, a "White vs Black" label so everybody can see who is playing. The Rich Message above the board shows whose
-turn it is, check warnings, captured pieces and the move list (collapsible).
+The board is a picture (games/chess_render.py) with coordinates, light/grey squares and grey dots on the legal squares
+(red ring = capture). Under it: status box, captured pieces, collapsible move list and the buttons.
 
+How to move (both work):
+  * buttons - tap the piece you want to move (e.g. "Nf3" or "e2"), the board shows its dots, tap the target square
+  * typing  - send "e2" (shows the dots) then "e4", or a whole move: "e2e4", "Nf3", "O-O"
+
+Under the board: Flip Board / Undo / Finish Game and, as the very last row, "White vs Black".
 Sessions live in memory (like the other fast arcade games): a restart ends them, rewards already paid stay.
 """
 from __future__ import annotations
@@ -13,18 +16,19 @@ import asyncio
 import copy
 import logging
 import random
+import re
 import secrets
 import time
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, InputMediaPhoto, Message
 
-from .. import rich
 from ..fonts import sc
 from ..games import chess_engine as CE
-from ..richfmt import details, doc, esc, h, p, quote
+from ..games.chess_render import render_board
+from ..richfmt import esc
 from ..services import moderation as mod
 from ..services.rewards import reward_game
 from ..services.settings import get_settings
@@ -39,12 +43,15 @@ BOT = 0                       # player id used for the bot
 BOT_NAME = "Kawaii"
 IDLE_SECONDS = 1800           # a game nobody touches for 30 minutes is closed
 MIN_PLIES_FOR_REWARD = 10     # stops 2-move "farming" wins
+CAPTION_MAX = 1000            # Telegram caption limit is 1024
 
 CH: dict[str, dict] = {}      # game id -> session
 
 GLYPH = {"K": "♔", "Q": "♕", "R": "♖", "B": "♗", "N": "♘", "P": "♙",
          "k": "♚", "q": "♛", "r": "♜", "b": "♝", "n": "♞", "p": "♟︎"}
-BLANK = "⠀"              # invisible but non-empty button label
+ORDER = "KQRBNP"
+SQ_RE = re.compile(r"^[a-h][1-8]$", re.I)
+MOVE_RE = re.compile(r"^([a-h][1-8][a-h][1-8][qrbn]?|[KQRBNkqrbn]?[a-h]?[1-8]?x?[a-h][1-8](=?[QRBNqrbn])?[+#]?|[Oo0]-[Oo0](-[Oo0])?)$")
 
 
 # ------------------------------------------------------------------ helpers
@@ -53,7 +60,7 @@ def _name(s: dict, uid: int) -> str:
 
 
 def _who(s: dict, uid: int) -> str:
-    return "🤖 " + sc(BOT_NAME) if uid == BOT else mention(uid, s["names"].get(uid))
+    return f"🤖 <b>{BOT_NAME}</b>" if uid == BOT else mention(uid, s["names"].get(uid))
 
 
 def _turn_uid(s: dict) -> int:
@@ -61,16 +68,18 @@ def _turn_uid(s: dict) -> int:
 
 
 def _color_of(s: dict, uid: int) -> bool | None:
-    if uid == s["w"] and uid != BOT:
+    if uid == BOT:
+        return None
+    if uid == s["w"]:
         return True
-    if uid == s["b"] and uid != BOT:
+    if uid == s["b"]:
         return False
     return None
 
 
 def _find_active(chat_id: int, uid: int) -> dict | None:
     for s in CH.values():
-        if s["chat"] == chat_id and not s["over"] and uid in (s["w"], s["b"]) and uid != BOT:
+        if s["chat"] == chat_id and not s["over"] and _color_of(s, uid) is not None:
             return s
     return None
 
@@ -81,91 +90,73 @@ def _short(name: str, k: int = 12) -> str:
 
 
 def _targets(s: dict) -> dict[int, tuple]:
-    """to-square -> move, for the selected piece (promotion collapses to the queen entry; chosen later)."""
+    """to-square -> move for the selected piece (a promotion collapses to one entry; the piece is asked later)."""
     out: dict[int, tuple] = {}
-    if s["sel"] is None:
-        return out
-    for mv in s["board"].moves_from(s["sel"]):
-        out.setdefault(mv[1], mv)
+    if s["sel"] is not None:
+        for mv in s["board"].moves_from(s["sel"]):
+            out.setdefault(mv[1], mv)
     return out
 
 
+def _is_capture(bd: CE.Board, mv: tuple) -> bool:
+    return bd.sq[mv[1]] != "." or (bd.sq[mv[0]] in "Pp" and (mv[0] & 7) != (mv[1] & 7))
+
+
 # ------------------------------------------------------------------ rendering
-def _moves_block(bd: CE.Board):
-    sans = bd.sans
-    if not sans:
-        return ""
-    lines = []
-    for i in range(0, len(sans), 2):
-        lines.append(f"{i // 2 + 1}. {sans[i]}" + (f" {sans[i + 1]}" if i + 1 < len(sans) else ""))
-    return details(esc(lines[-1]), "".join(p(esc(x)) for x in lines))
-
-
-def _captured_line(bd: CE.Board) -> str:
-    lw, lb = bd.captured()
-    if not lw and not lb:
-        return ""
-    # what each side has taken: White took black pieces, Black took white pieces
-    took_w = "".join(GLYPH[x] for x in lb) or "–"
-    took_b = "".join(GLYPH[x] for x in lw) or "–"
-    return p(f"⚪ {took_w}   ⚫ {took_b}")
-
-
 def _status(s: dict) -> str:
     bd = s["board"]
     uid = _turn_uid(s)
-    color = sc("White") if bd.white else sc("Black")
-    if uid == BOT:
-        line = "🤖 " + fmt("{b} is thinking as {c}…", b=BOT_NAME, c=color)
-    elif s["bot"]:
-        line = fmt("Your move as {c}", c=f"<b>{color}</b>")
-    else:
-        line = f"{mention(uid, s['names'].get(uid))} · " + fmt("your move as {c}", c=f"<b>{color}</b>")
-    if bd.in_check():
-        line += "  ⚠️ " + sc("Check!")
+    color = "White" if bd.white else "Black"
     if s["promo"]:
-        line = "👑 " + sc("Promote the pawn to…")
+        return "👑 Promote the pawn to…"
     if s["confirm"]:
-        line = "🏳️ " + sc("Finish this game?")
-    return line
+        return "🏳️ Finish this game?"
+    if uid == BOT:
+        line = f"🤖 {BOT_NAME} is thinking as <b>{color}</b>…"
+    elif s["bot"]:
+        line = f"Your move as <b>{color}</b>"
+    else:
+        line = f"{mention(uid, s['names'].get(uid))} · your move as <b>{color}</b>"
+    return line + ("   ⚠️ <b>Check!</b>" if bd.in_check() else "")
 
 
-def _card(s: dict) -> str:
+def _moves_text(bd: CE.Board, budget: int) -> str:
+    """Newest first, so the collapsed quote shows the latest moves; trimmed to fit the caption."""
+    sans = bd.sans
+    lines = [f"{i // 2 + 1}. {sans[i]}" + (f" {sans[i + 1]}" if i + 1 < len(sans) else "") for i in range(0, len(sans), 2)]
+    out, used = [], 0
+    for ln in reversed(lines):
+        if used + len(ln) + 1 > budget:
+            out.append("…")
+            break
+        out.append(esc(ln))
+        used += len(ln) + 1
+    return "\n".join(out)
+
+
+def _caption(s: dict) -> str:
     bd = s["board"]
-    parts = [quote(s["final"] or _status(s))]
-    if bd.sans and not s["final"]:
-        parts.append(p(sc("Last move: ") + f"<b>{esc(bd.sans[-1])}</b>"))
-    parts += [_captured_line(bd), _moves_block(bd)]
-    return doc(*parts)
+    parts = [f"<blockquote>{s['final'] or _status(s)}</blockquote>"]
+    lw, lb = bd.captured()
+    if lw or lb:
+        parts.append(f"⚪ {''.join(GLYPH[x] for x in lb) or '–'}    ⚫ {''.join(GLYPH[x] for x in lw) or '–'}")
+    if bd.sans:
+        used = sum(len(re.sub(r"<[^>]+>", "", x)) for x in parts) + 40
+        parts.append(f"<blockquote expandable>{_moves_text(bd, max(80, CAPTION_MAX - used))}</blockquote>")
+    return "\n".join(parts)
 
 
-def _sq_button(s: dict, gid: str, sq: int, tg: dict[int, tuple], live: bool):
+def _png(s: dict) -> bytes:
     bd = s["board"]
-    piece = bd.sq[sq]
-    dark = ((sq & 7) + (sq >> 3)) % 2 == 0
-    data = f"ch:{gid}:s:{sq}" if live else f"ch:{gid}:z"
-    style = "none"
-    label = GLYPH.get(piece) or ("·" if dark else BLANK)
-    if live:
-        if s["sel"] == sq:
-            style = "success"
-        elif sq in tg:
-            if piece != ".":
-                style = "danger"                                    # capture
-            elif bd.sq[s["sel"]] in "Pp" and (sq & 7) != (s["sel"] & 7):
-                label, style = "●", "danger"                        # en passant capture
-            else:
-                label, style = "●", "primary"
-        elif piece in "Kk" and bd.in_check() and (piece == "K") == bd.white:
-            style = "danger"
-    return btn(label, data, style=style, raw=True)
-
-
-def _board_rows(s: dict, gid: str, live: bool) -> list[list]:
-    tg = _targets(s) if live else {}
-    ranks = range(8) if s["flip"] else range(7, -1, -1)
-    files = range(7, -1, -1) if s["flip"] else range(8)
-    return [[_sq_button(s, gid, r * 8 + f, tg, live) for f in files] for r in ranks]
+    tg = {}
+    if not s["final"]:
+        for sq, mv in _targets(s).items():
+            tg[sq] = _is_capture(bd, mv)
+    last = None if not s["last"] else (s["last"][0], s["last"][1])
+    chk = bd.king[bd.white] if bd.in_check() and not s["final"] else None
+    if s["final"] and bd.result()[0] == "checkmate":
+        chk = bd.king[bd.white]
+    return render_board(bd.sq, flip=s["flip"], selected=s["sel"], targets=tg, last=last, check_sq=chk)
 
 
 def _names_row(s: dict, gid: str) -> list:
@@ -173,31 +164,62 @@ def _names_row(s: dict, gid: str) -> list:
     return [btn(label, f"ch:{gid}:v", style="none", raw=True)]
 
 
-def _keyboard(s: dict, gid: str) -> InlineKeyboardMarkup:
+def _label(bd: CE.Board, sq: int) -> str:
+    p = bd.sq[sq]
+    return CE.sq_name(sq) if p in "Pp" else p.upper() + CE.sq_name(sq)
+
+
+def _chunks(buttons: list, per: int = 5) -> list[list]:
+    return [buttons[i:i + per] for i in range(0, len(buttons), per)]
+
+
+def _keyboard(s: dict) -> InlineKeyboardMarkup:
+    gid, bd = s["gid"], s["board"]
     if s["final"]:
-        return kb(*_board_rows(s, gid, False), _names_row(s, gid))
+        return kb(_names_row(s, gid))
     if s["promo"]:
-        color_white = s["board"].white
-        row = [btn(GLYPH[c.upper() if color_white else c], f"ch:{gid}:p:{c}", style="primary", raw=True) for c in "qrbn"]
-        return kb(row, [btn("↩️ Cancel", f"ch:{gid}:pc", style="none")], _names_row(s, gid))
+        white = bd.white
+        row = [btn(GLYPH[c.upper() if white else c] + " " + {"q": "Queen", "r": "Rook", "b": "Bishop", "n": "Knight"}[c],
+                   f"ch:{gid}:p:{c}", style="primary", raw=True) for c in "qrbn"]
+        return kb(row[:2], row[2:], [btn("↩️ Cancel", f"ch:{gid}:pc", style="none")], _names_row(s, gid))
     if s["confirm"]:
         return kb([btn("✅ Yes, finish", f"ch:{gid}:y", style="danger"), btn("❌ No", f"ch:{gid}:n", style="success")],
                   _names_row(s, gid))
-    return kb(*_board_rows(s, gid, True),
-              [btn("🔄 Flip Board", f"ch:{gid}:f", style="none"), btn("🕘 Undo", f"ch:{gid}:u", style="none")],
-              [btn("❌ Finish Game", f"ch:{gid}:x", style="none")],
-              _names_row(s, gid))
+    rows: list[list] = []
+    if _turn_uid(s) != BOT:
+        if s["sel"] is None:
+            froms = sorted({m[0] for m in bd.legal_moves()}, key=lambda q: (ORDER.index(bd.sq[q].upper()), q))
+            rows += _chunks([btn(_label(bd, q), f"ch:{gid}:s:{q}", style="none", raw=True) for q in froms])
+        else:
+            tg = _targets(s)
+            dest = []
+            for q, mv in sorted(tg.items()):
+                cap = _is_capture(bd, mv)
+                dest.append(btn(("×" if cap else "") + CE.sq_name(q), f"ch:{gid}:s:{q}",
+                                style="danger" if cap else "primary", raw=True))
+            rows += _chunks(dest)
+            rows.append([btn("↩️ Back", f"ch:{gid}:s:{s['sel']}", style="none")])
+    rows.append([btn("🔄 Flip Board", f"ch:{gid}:f", style="none"), btn("🕘 Undo", f"ch:{gid}:u", style="none")])
+    rows.append([btn("❌ Finish Game", f"ch:{gid}:x", style="none")])
+    rows.append(_names_row(s, gid))
+    return kb(*rows)
 
 
 async def _put(bot: Bot, s: dict) -> None:
-    """Redraw the card + board. A failed edit (deleted message, flood wait) must never kill the game."""
+    """Redraw picture + caption + buttons. A failed edit (deleted message, flood wait) must never kill the game."""
     try:
-        await rich.edit(bot, _card(s), _keyboard(s, s["gid"]), chat_id=s["chat"], message_id=s["mid"])
-    except TelegramAPIError as e:
+        media = InputMediaPhoto(media=BufferedInputFile(_png(s), "board.png"), caption=_caption(s), parse_mode="HTML")
+        await bot.edit_message_media(media=media, chat_id=s["chat"], message_id=s["mid"], reply_markup=_keyboard(s))
+    except TelegramBadRequest as e:
+        low = str(e).lower()
+        if "not modified" in low:
+            return
         log.debug("chess edit failed in %s: %s", s["chat"], e)
-        if "not found" in str(e).lower() or "can't be edited" in str(e).lower():
+        if "not found" in low or "can't be edited" in low:
             s["over"] = True
             CH.pop(s["gid"], None)
+    except TelegramAPIError as e:
+        log.debug("chess edit failed in %s: %s", s["chat"], e)
 
 
 # ------------------------------------------------------------------ starting a match
@@ -216,7 +238,8 @@ async def start_match(bot: Bot, chat_id: int, thread: int | None, host: tuple[in
          "busy": False, "t": time.time(), "lock": asyncio.Lock(), "host": host[0]}
     CH[gid] = s
     try:
-        msg = await rich.send(bot, chat_id, _card(s), _keyboard(s, gid), thread=thread)
+        msg = await bot.send_photo(chat_id, BufferedInputFile(_png(s), "board.png"), caption=_caption(s),
+                                   parse_mode="HTML", reply_markup=_keyboard(s), message_thread_id=thread)
     except Exception:
         CH.pop(gid, None)
         raise
@@ -228,7 +251,7 @@ async def start_match(bot: Bot, chat_id: int, thread: int | None, host: tuple[in
 async def g_chess(m: Message, user, bot: Bot) -> None:
     """Entry point used by the arcade menu button: a game against the bot."""
     if _find_active(m.chat.id, user.id):
-        return await reply(m, doc(h(sc("♟ Chess"), 3), p(sc("You already have a game running in this chat. Finish it first."))))
+        return await reply(m, fmt("♟ You already have a game running in this chat. Finish it first."))
     await start_match(bot, m.chat.id, m.message_thread_id if m.is_topic_message else None, (user.id, user.first_name), None)
 
 
@@ -256,7 +279,7 @@ async def cmd_chess(m: Message, bot: Bot):
     for uid in (u.id, opp[0] if opp else None):
         if uid and _find_active(m.chat.id, uid):
             who = "You are" if uid == u.id else f"{opp[1]} is"
-            return await reply(m, doc(h(sc("♟ Chess"), 3), p(sc(f"{who} already in a running game in this chat."))))
+            return await reply(m, fmt("♟ {w} already in a running game in this chat.", w=who))
     await start_match(bot, m.chat.id, thread, (u.id, u.first_name), opp)   # vs the bot the host is White: the human moves first
 
 
@@ -272,7 +295,7 @@ async def _end(bot: Bot, s: dict, text: str, winner: int | None = None, reward: 
             amount = int(cfg["reward_chess_bot_win" if s["bot"] else "reward_chess_win"])
             paid = await reward_game(winner, amount, "chess", f"chess_{s['chat']}_{s['gid']}", s["chat"])
             await track(winner, "game_won", s["chat"])
-            paid_line = "  " + (fmt("💴 +{p} Yen", p=n(paid)) if paid else sc("💴 Daily reward cap reached"))
+            paid_line = "   " + (f"💴 +{n(paid)} Yen" if paid else "💴 Daily reward cap reached")
         for uid in humans:
             if uid != winner and plies >= 2:
                 await track(uid, "game_played", s["chat"])
@@ -289,12 +312,12 @@ async def _after_move(bot: Bot, s: dict) -> None:
     if kind == "checkmate":
         loser = _turn_uid(s)
         winner = s["b"] if loser == s["w"] else s["w"]
-        win_color = sc("White") if winner == s["w"] else sc("Black")
-        return await _end(bot, s, "👑 " + sc("Checkmate!") + f" {_who(s, winner)} ({win_color}) " + sc("wins!"), winner)
+        win_color = "White" if winner == s["w"] else "Black"
+        return await _end(bot, s, f"👑 <b>Checkmate!</b> {_who(s, winner)} ({win_color}) wins!", winner)
     if kind == "stalemate":
-        return await _end(bot, s, "🤝 " + sc("Stalemate - it's a draw."))
+        return await _end(bot, s, "🤝 <b>Stalemate</b> - it's a draw.")
     if kind == "draw":
-        return await _end(bot, s, "🤝 " + sc(f"Draw by {why}."))
+        return await _end(bot, s, f"🤝 <b>Draw</b> by {why}.")
     await _put(bot, s)
     if _turn_uid(s) == BOT and not s["over"]:
         spawn(_bot_move(bot, s))
@@ -332,7 +355,48 @@ async def _watch(bot: Bot, s: dict) -> None:
         if not s["over"] and time.time() - s["t"] > IDLE_SECONDS:
             async with s["lock"]:
                 if not s["over"]:
-                    await _end(bot, s, "⌛ " + sc("Game closed - nobody moved for 30 minutes."), reward=False)
+                    await _end(bot, s, "⌛ Game closed - nobody moved for 30 minutes.", reward=False)
+
+
+def _who_text(s: dict) -> str:
+    uid = _turn_uid(s)
+    return f"{_name(s, uid)} to move ({'White' if s['board'].white else 'Black'})"
+
+
+# ------------------------------------------------------------------ one tap / one typed square
+async def _tap(bot: Bot, s: dict, me: bool, sq: int) -> str | None:
+    """Select a piece / pick a target square. Returns a short message for the player, or None. Call with the lock held."""
+    bd = s["board"]
+    if _turn_uid(s) == BOT or s["busy"]:
+        return "🤖 Wait - I'm thinking!"
+    if me != bd.white:
+        return "It's not your turn."
+    if s["promo"]:
+        return "Choose the promotion piece first."
+    piece = bd.sq[sq]
+    if piece != "." and piece.isupper() == bd.white:            # own piece -> select / deselect
+        if s["sel"] == sq:
+            s["sel"] = None
+        elif bd.moves_from(sq):
+            s["sel"] = sq
+        else:
+            return "That piece has no legal moves."
+        await _put(bot, s)
+        return None
+    tg = _targets(s)
+    if s["sel"] is not None and sq in tg:
+        mv = tg[sq]
+        if bd.sq[mv[0]] in "Pp" and (sq >> 3) in (0, 7):
+            s["promo"] = (mv[0], sq)
+            await _put(bot, s)
+            return None
+        await _apply(bot, s, mv)
+        return None
+    if s["sel"] is not None:
+        s["sel"] = None
+        await _put(bot, s)
+        return "Not a legal move."
+    return None
 
 
 # ------------------------------------------------------------------ buttons
@@ -341,24 +405,22 @@ async def cb_chess(q: CallbackQuery, bot: Bot):
     parts = q.data.split(":")
     gid, act = parts[1], parts[2]
     s = CH.get(gid)
-    if act == "z":
-        return await q.answer()
     if not s or s["over"] or not q.message or q.message.message_id != s["mid"]:
-        return await q.answer(sc("This chess game is over."), show_alert=True)
+        return await q.answer("This chess game is over.", show_alert=True)
     u = q.from_user
     if act == "v":
-        turn = _who_text(s)
-        return await q.answer(f"⚪ {_name(s, s['w'])}  vs  ⚫ {_name(s, s['b'])}\n{turn}", show_alert=True)
+        return await q.answer(f"⚪ {_name(s, s['w'])}  vs  ⚫ {_name(s, s['b'])}\n{_who_text(s)}", show_alert=True)
     me = _color_of(s, u.id)
     if me is None:
         admin_ok = act in ("x", "y", "n") and is_group(q.message.chat) \
             and await mod.is_chat_admin(bot, q.message.chat.id, u.id, cached=True)
         if not admin_ok:
-            return await q.answer(sc("Only the two players can use this board."), show_alert=True)
+            return await q.answer("Only the two players can use this board.", show_alert=True)
     async with s["lock"]:
         if s["over"]:
-            return await q.answer(sc("This chess game is over."), show_alert=True)
+            return await q.answer("This chess game is over.", show_alert=True)
         s["t"] = time.time()
+        bd = s["board"]
         if act == "f":
             s["flip"] = not s["flip"]
             await q.answer()
@@ -372,26 +434,20 @@ async def cb_chess(q: CallbackQuery, bot: Bot):
             await q.answer()
             return await _put(bot, s)
         if act == "y":
-            if not s["confirm"]:
-                return await q.answer()
             await q.answer()
-            return await _finish(bot, s, u.id, me)
+            if s["confirm"]:
+                await _finish(bot, s, u.id, me)
+            return
         if s["confirm"]:
-            return await q.answer(sc("Answer the 'Finish this game?' question first."), show_alert=True)
+            return await q.answer("Answer the 'Finish this game?' question first.", show_alert=True)
         if act == "u":
             return await _undo(bot, s, q, me)
-        # --- everything below needs it to be your turn
-        if _turn_uid(s) == BOT or s["busy"]:
-            return await q.answer(sc("🤖 Wait - I'm thinking!"), show_alert=False)
-        if me != s["board"].white:
-            return await q.answer(sc("It's not your turn."), show_alert=False)
-        bd = s["board"]
         if act == "pc":
             s["promo"] = None
             await q.answer()
             return await _put(bot, s)
         if act == "p":
-            if not s["promo"]:
+            if _turn_uid(s) == BOT or me != bd.white or not s["promo"]:
                 return await q.answer()
             frm, to = s["promo"]
             mv = (frm, to, parts[3])
@@ -400,46 +456,17 @@ async def cb_chess(q: CallbackQuery, bot: Bot):
             await q.answer()
             return await _apply(bot, s, mv)
         if act == "s":
-            if s["promo"]:
-                return await q.answer()
-            sq = int(parts[3])
-            piece = bd.sq[sq]
-            if piece != "." and piece.isupper() == bd.white:        # own piece -> select / deselect
-                if s["sel"] == sq:
-                    s["sel"] = None
-                elif bd.moves_from(sq):
-                    s["sel"] = sq
-                else:
-                    return await q.answer(sc("That piece has no legal moves."), show_alert=False)
-                await q.answer()
-                return await _put(bot, s)
-            tg = _targets(s)
-            if s["sel"] is not None and sq in tg:
-                mv = tg[sq]
-                await q.answer()
-                if bd.sq[mv[0]] in "Pp" and (sq >> 3) in (0, 7):
-                    s["promo"] = (mv[0], sq)
-                    return await _put(bot, s)
-                return await _apply(bot, s, mv)
-            if s["sel"] is not None:                                 # tapped somewhere illegal -> clear
-                s["sel"] = None
-                await q.answer(sc("Not a legal move."), show_alert=False)
-                return await _put(bot, s)
-            return await q.answer()
-
-
-def _who_text(s: dict) -> str:
-    uid = _turn_uid(s)
-    color = "White" if s["board"].white else "Black"
-    return f"{_name(s, uid)} to move ({color})"
+            msg = await _tap(bot, s, me, int(parts[3]))
+            return await q.answer(msg or None)
+    await q.answer()
 
 
 async def _undo(bot: Bot, s: dict, q: CallbackQuery, me: bool) -> None:
     bd = s["board"]
     if not bd.sans:
-        return await q.answer(sc("Nothing to undo yet."), show_alert=True)
+        return await q.answer("Nothing to undo yet.", show_alert=True)
     if s["busy"]:
-        return await q.answer(sc("🤖 Wait - I'm thinking!"), show_alert=False)
+        return await q.answer("🤖 Wait - I'm thinking!")
     last_mover_white = not bd.white
     if s["bot"]:
         bd.pop()
@@ -447,22 +474,68 @@ async def _undo(bot: Bot, s: dict, q: CallbackQuery, me: bool) -> None:
             bd.pop()
     else:
         if last_mover_white != me:
-            return await q.answer(sc("You can only take back your own last move, before your opponent replies."), show_alert=True)
+            return await q.answer("You can only take back your own last move, before your opponent replies.", show_alert=True)
         bd.pop()
     s["sel"] = s["promo"] = None
     s["last"] = bd.stack[-1][0] if bd.stack else None
-    await q.answer(sc("Move taken back."))
+    await q.answer("Move taken back.")
     await _put(bot, s)
 
 
 async def _finish(bot: Bot, s: dict, uid: int, me: bool | None) -> None:
     plies = len(s["board"].sans)
     if me is None:
-        return await _end(bot, s, "🛑 " + sc("Game finished by a group admin."), reward=False)
+        return await _end(bot, s, "🛑 Game finished by a group admin.", reward=False)
     if plies == 0:
-        return await _end(bot, s, "🛑 " + sc("Game cancelled before the first move."), reward=False)
+        return await _end(bot, s, "🛑 Game cancelled before the first move.", reward=False)
     winner = s["b"] if me else s["w"]
-    await _end(bot, s, "🏳️ " + f"{_who(s, uid)} " + sc("resigned.") + f" {_who(s, winner)} " + sc("wins!"), winner)
+    await _end(bot, s, f"🏳️ {_who(s, uid)} resigned. {_who(s, winner)} wins!", winner)
+
+
+# ------------------------------------------------------------------ typing moves ("e2", "e4", "e2e4", "Nf3", "O-O")
+def _typing_game(m: Message) -> bool:
+    if not m.from_user or not m.text:
+        return False
+    t = m.text.strip()
+    if " " in t or not (SQ_RE.match(t) or MOVE_RE.match(t)):
+        return False
+    s = _find_active(m.chat.id, m.from_user.id)
+    return bool(s and s["mid"])
+
+
+@router.message(F.text & ~F.text.startswith("/"), _typing_game)
+async def on_typed_move(m: Message, bot: Bot):
+    s = _find_active(m.chat.id, m.from_user.id)
+    if not s:
+        return
+    me = _color_of(s, m.from_user.id)
+    t = m.text.strip()
+    async with s["lock"]:
+        if s["over"] or s["confirm"] or _turn_uid(s) == BOT or s["busy"] or me != s["board"].white:
+            return
+        s["t"] = time.time()
+        bd = s["board"]
+        if SQ_RE.match(t):
+            note = await _tap(bot, s, me, CE.parse_sq(t.lower()))
+        else:
+            mv = bd.parse(t)
+            if mv is None:
+                note = "That's not a legal move."
+            elif s["promo"]:
+                note = "Choose the promotion piece first."
+            else:
+                s["sel"] = None
+                await _apply(bot, s, mv)
+                note = None
+        if note:
+            try:
+                await m.reply(note)
+            except TelegramAPIError:
+                pass
+    try:                                                    # keep the chat clean: the board already shows the move
+        await m.delete()
+    except TelegramAPIError:
+        pass
 
 
 def stop_chat_games(chat_id: int) -> int:
