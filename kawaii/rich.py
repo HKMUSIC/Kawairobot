@@ -18,7 +18,7 @@ from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
 from .config import get_config
 from .icons import glyph
-from .richfmt import Rich, doc, esc, h, legacy_to_rich, p, thinking, to_legacy
+from .richfmt import Rich, doc, esc, h, keyboard_to_html, legacy_to_rich, p, thinking, to_legacy
 
 log = logging.getLogger(__name__)
 _state = {"ok": True, "warned": False}
@@ -84,6 +84,20 @@ def _payload(html: str, media: list[dict] | None = None) -> dict:
     return d
 
 
+def _embed(html: str, markup: InlineKeyboardMarkup | None) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Put the keyboard's buttons INSIDE the rich card (as <tg-button-row>s) instead of under the message.
+
+    Returns (html, reply_markup_to_send). When the keyboard can't be embedded (too many rows/buttons, unsupported button
+    type) or INLINE_BUTTONS=off, the normal keyboard is kept untouched.
+    """
+    if markup is None or not get_config().inline_buttons:
+        return html, markup
+    rows = keyboard_to_html(markup, used_rows=str(html).count("<tg-button-row"))
+    if rows is None:
+        return html, markup
+    return Rich(str(html) + rows), None
+
+
 def as_html(text: str) -> Rich:
     return text if isinstance(text, Rich) else legacy_to_rich(text)
 
@@ -95,9 +109,12 @@ async def send(bot: Bot, chat_id: int, html: str, markup: InlineKeyboardMarkup |
                legacy_markup: InlineKeyboardMarkup | None = None) -> Message:
     """legacy_markup: keyboard for the classic fallback when the rich HTML already carries its own <tg-button>s."""
     rp = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if reply_to else None
+    if legacy_markup is None:
+        legacy_markup = getattr(html, "fallback", None)
     if enabled():
+        rich_html, rich_markup = _embed(html, markup)
         try:
-            return await bot(SendRichMessage(chat_id=chat_id, rich_message=_payload(html, media), reply_markup=markup,
+            return await bot(SendRichMessage(chat_id=chat_id, rich_message=_payload(rich_html, media), reply_markup=rich_markup,
                                              message_effect_id=effect, message_thread_id=thread,
                                              reply_parameters=rp, disable_notification=silent or None))
         except (TelegramBadRequest, TelegramNotFound) as e:
@@ -119,10 +136,13 @@ async def edit(bot: Bot, html: str, markup: InlineKeyboardMarkup | None = None, 
                message_id: int | None = None, inline_message_id: str | None = None,
                legacy: str | None = None, legacy_markup: InlineKeyboardMarkup | None = None) -> Message | bool | None:
     """Returns None when Telegram says 'message is not modified' (that is not an error for us)."""
+    if legacy_markup is None:
+        legacy_markup = getattr(html, "fallback", None)
     if enabled():
+        rich_html, rich_markup = _embed(html, markup)
         try:
-            return await bot(EditRichText(rich_message=_payload(html), chat_id=chat_id, message_id=message_id,
-                                          inline_message_id=inline_message_id, reply_markup=markup))
+            return await bot(EditRichText(rich_message=_payload(rich_html), chat_id=chat_id, message_id=message_id,
+                                          inline_message_id=inline_message_id, reply_markup=rich_markup))
         except (TelegramBadRequest, TelegramNotFound) as e:
             if "not modified" in str(e).lower():
                 return None
