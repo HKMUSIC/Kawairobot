@@ -4,6 +4,7 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 
+from .. import animations as anim
 from .. import rich
 from ..db import now
 from ..fonts import sc
@@ -28,6 +29,15 @@ def ctx_of(ev: Message | CallbackQuery, bot, page: int = 0) -> Ctx:
 async def open_panel(ev: Message | CallbackQuery, name: str, bot, page: int = 0) -> None:
     text, markup = await PANELS[name](ctx_of(ev, bot, page))
     await show(ev, text, markup)
+
+
+def _thr(m: Message):
+    return m.message_thread_id if getattr(m, "is_topic_message", False) else None
+
+
+async def _animated_cmd(m: Message, bot, frames, text) -> None:
+    """Command path: animate in a fresh message, then show the result card."""
+    await anim.play_result(bot, m.chat.id, frames, text, thread=_thr(m), reply_to=m.message_id)
 
 
 # ---------------------------------------------------------------- /start
@@ -127,18 +137,19 @@ async def cmd_bal(m: Message):
 
 # ---------------------------------------------------------------- economy commands (same services as buttons)
 @router.message(Command("daily"))
-async def cmd_daily(m: Message):
-    await reply(m, await economy.do_daily(m.from_user))
+async def cmd_daily(m: Message, bot):
+    await _animated_cmd(m, bot, anim.daily_frames(), await economy.do_daily(m.from_user))
 
 
 @router.message(Command("weekly"))
-async def cmd_weekly(m: Message):
-    await reply(m, await economy.do_weekly(m.from_user))
+async def cmd_weekly(m: Message, bot):
+    await _animated_cmd(m, bot, anim.weekly_frames(), await economy.do_weekly(m.from_user))
 
 
 @router.message(Command("work"))
-async def cmd_work(m: Message):
-    await reply(m, await economy.do_work(m.from_user, m.chat.id if is_group(m.chat) else None))
+async def cmd_work(m: Message, bot):
+    text = await economy.do_work(m.from_user, m.chat.id if is_group(m.chat) else None)
+    await _animated_cmd(m, bot, anim.work_frames(), text)
 
 
 @router.message(Command("explore"))
@@ -177,7 +188,7 @@ async def cmd_robstatus(m: Message):
 
 
 @router.message(Command("rob"))
-async def cmd_rob(m: Message, command: CommandObject):
+async def cmd_rob(m: Message, command: CommandObject, bot):
     args = cmd_args(m.text)
     target, rest = await resolve_target(m, args)
     try:
@@ -186,8 +197,17 @@ async def cmd_rob(m: Message, command: CommandObject):
         return await reply(m, fmt("❌ Usage: /rob, /rob 20000, or reply with /rob [amount]."))
     if not target and (m.reply_to_message or (args and not args[0].replace(",", "").isdigit())):
         return await reply(m, why_missing(m, args, fmt("❌ I couldn't find that player. Reply to their message instead.")))
-    await reply(m, await economy.do_rob(m.from_user, m.chat.id, target.id if target else None, amount,
-                                       target.is_bot if target else False))
+    a = anim.Anim(bot, m.chat.id, thread=_thr(m), reply_to=m.message_id)
+
+    async def _go(rm: str, vm: str) -> None:  # called by do_rob only when the robbery really happens
+        await a.play(anim.rob_frames(rm, vm), 1.0)
+
+    res = await economy.do_rob(m.from_user, m.chat.id, target.id if target else None, amount,
+                               target.is_bot if target else False, on_start=_go)
+    if a.msg is not None:
+        await a.finish(res)
+    else:
+        await reply(m, res)
 
 
 @router.message(Command("bounty"))
@@ -326,7 +346,10 @@ async def cb_act(q: CallbackQuery):
         return
     fn = {"daily": economy.do_daily, "weekly": economy.do_weekly}.get(action)
     text = await fn(q.from_user) if fn else await economy.do_work(q.from_user, q.message.chat.id if is_group(q.message.chat) else None)
-    await show(q, text, kb(nav(q.from_user.id, "wallet")))
+    frames = {"daily": anim.daily_frames, "weekly": anim.weekly_frames}.get(action, anim.work_frames)()
+    await q.answer()
+    await anim.play_result(q.bot, q.message.chat.id, frames, text, kb(nav(q.from_user.id, "wallet")),
+                           message=q.message)
 
 
 @router.callback_query(F.data.startswith("ex:"))
@@ -336,7 +359,8 @@ async def cb_explore(q: CallbackQuery):
         return
     await q.answer(fmt("🧭 Exploring..."))
     text = await economy.do_explore(q.from_user, loc, q.message.chat.id if is_group(q.message.chat) else None)
-    await show(q, text, kb(nav(q.from_user.id, "explore")))
+    await anim.play_result(q.bot, q.message.chat.id, anim.explore_frames(), text, kb(nav(q.from_user.id, "explore")),
+                           message=q.message)
 
 
 @router.callback_query(F.data.startswith("ms:"))
