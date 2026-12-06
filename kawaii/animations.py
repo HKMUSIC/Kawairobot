@@ -1,7 +1,7 @@
-"""Frame-by-frame animations (edit-based, so they also work in groups) and rich result cards.
+"""Small frame-by-frame animations (classic messages, edited in place) and compact result lines.
 
-An animation is: send frame 1, edit it into frame 2, 3 ... and finally into the result card.
-Everything is decoration - if an edit fails the final result is still delivered.
+Everything is deliberately tiny: one short message that changes while the action "happens", then
+ends as a 2-3 line result. If an edit fails the final result is still delivered.
 """
 from __future__ import annotations
 
@@ -10,48 +10,50 @@ import logging
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup, Message
+from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
 
-from . import rich
 from .fonts import sc
-from .richfmt import Rich, bar, doc, footer, h, hr, p, quote, table
+from .richfmt import bar
 
 log = logging.getLogger("kawaii.anim")
 
-# a result text starting with one of these is an error / cooldown notice -> no animation
+# a result starting with one of these is an error / cooldown notice -> shown directly, no animation
 _ERR = ("⏳", "😴", "🧭 ", "❌", "🕛", "🕶", "💀", "🙈", "🛡", "🪫", "🔍", "🤖")
 
 
 def is_error(text) -> bool:
-    plain = str(text).lstrip()
-    return plain.startswith(_ERR)
+    return str(text).lstrip().startswith(_ERR)
 
 
-def frame(icon: str, title: str, line: str, step: int, total: int, extra: str = "") -> Rich:
-    """One animation frame: big title, a quote line and a progress bar."""
-    pct = round(100 * step / total)
-    return doc(h(sc(f"{icon} {title}"), 2),
-               quote(line),
-               p(f"<b>{bar(step, total, 10)}</b>  {pct}%"),
-               extra)
+def frame(icon: str, line: str, step: int, total: int) -> str:
+    """'🔓 picking the pocket…' + a small progress bar."""
+    return f"{icon} {line}\n<code>{bar(step, total, 8)}</code> {round(100 * step / total)}%"
 
 
 class Anim:
-    """Plays frames in one message, then swaps in the final card."""
+    """Plays frames in one message, then swaps in the final text."""
 
     def __init__(self, bot: Bot, chat_id: int, *, thread: int | None = None, reply_to: int | None = None,
                  message: Message | None = None):
         self.bot, self.chat_id, self.thread, self.reply_to = bot, chat_id, thread, reply_to
         self.msg: Message | None = message  # pass an existing message (button press) to animate it in place
 
-    async def play(self, frames: list[Rich], delay: float = 0.9) -> None:
+    async def _send(self, text: str, markup: InlineKeyboardMarkup | None = None) -> Message:
+        rp = ReplyParameters(message_id=self.reply_to, allow_sending_without_reply=True) if self.reply_to else None
+        return await self.bot.send_message(self.chat_id, text, message_thread_id=self.thread,
+                                           reply_parameters=rp, reply_markup=markup)
+
+    async def _edit(self, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
+        await self.bot.edit_message_text(text, chat_id=self.chat_id, message_id=self.msg.message_id,
+                                         reply_markup=markup)
+
+    async def play(self, frames: list[str], delay: float = 0.9) -> None:
         for i, f in enumerate(frames):
             try:
                 if self.msg is None:
-                    self.msg = await rich.send_text(self.bot, self.chat_id, f, None, thread=self.thread,
-                                                    reply_to=self.reply_to)
+                    self.msg = await self._send(f)
                 else:
-                    await rich.edit_text(self.bot, f, None, chat_id=self.chat_id, message_id=self.msg.message_id)
+                    await self._edit(f)
             except TelegramRetryAfter as e:
                 await asyncio.sleep(min(e.retry_after, 3))
             except Exception as e:  # noqa: BLE001  decoration only
@@ -59,83 +61,65 @@ class Anim:
             if i < len(frames) - 1:
                 await asyncio.sleep(delay)
 
-    async def finish(self, result, markup: InlineKeyboardMarkup | None = None) -> None:
+    async def finish(self, result: str, markup: InlineKeyboardMarkup | None = None) -> None:
         if self.msg is not None:
             try:
-                await rich.edit_text(self.bot, result, markup, chat_id=self.chat_id, message_id=self.msg.message_id)
+                await self._edit(result, markup)
                 return
             except TelegramBadRequest as e:
                 if "not modified" in str(e).lower():
                     return
             except Exception as e:  # noqa: BLE001
                 log.debug("final edit failed: %s", e)
-        self.msg = await rich.send_text(self.bot, self.chat_id, result, markup, thread=self.thread,
-                                        reply_to=self.reply_to)
+        self.msg = await self._send(result, markup)
 
 
 # ----------------------------------------------------------------------------- robbery
-def rob_frames(rm: str, vm: str) -> list[Rich]:
+def rob_frames(rm: str, vm: str) -> list[str]:
     return [
-        frame("🕶️", "Sneaking in…", f"{rm} pulls on a mask and creeps toward {vm}… 🌙", 1, 5, p("👣 👣 👣")),
-        frame("🔦", "Scouting the target", f"{rm} checks the guards, the cameras, the exits… 👀", 2, 5, p("🏙️ ▫️ 📹 ▫️ 🚪")),
-        frame("🔓", "Picking the lock", f"Click… click… {rm} is working on {vm}'s wallet 🔐", 3, 5, p("🗝️ ✨ 🔒")),
-        frame("💨", "Grabbing the cash!", f"{rm} snatches the loot and sprints! 🏃‍♂️💨", 4, 5, p("💴 💴 💴 🏃‍♂️💨")),
-        frame("⚖️", "Counting the haul…", "Did the escape work? 🚓", 5, 5, p("🎲 🎲 🎲")),
+        frame("🕶️", f"{rm} " + sc("is sneaking up on") + f" {vm}…", 2, 8),
+        frame("🔓", sc("Picking the pocket…") + " 🤫", 5, 8),
+        frame("💨", sc("Grabbing the cash and running!"), 7, 8),
     ]
 
 
-def rob_success(rm: str, vm: str, stolen: str, tax_pct: str, tax: str, net: str, ach: list[str]) -> Rich:
-    return doc(
-        h(sc("🏴‍☠️ Robbery successful!"), 2),
-        quote(sc("A perfect heist! ") + f"{rm} " + sc("slipped away with the loot from ") + f"{vm} 💨", "KAWAII"),
-        table([[sc("💰 Stolen"), f"<b>{stolen}</b> Yen"],
-               [sc(f"🧾 Tax ({tax_pct}%)"), f"−{tax} Yen"],
-               [sc("💴 You receive"), f"<b>{net}</b> Yen"]], bordered=True, striped=True),
-        ach_block(ach),
-        hr() + footer(sc("Crime pays… sometimes 😈")))
+def _ach(names: list[str]) -> str:
+    return "".join(sc("\n🏅 Achievement unlocked: ") + f"<b>{x}</b>!" for x in names)
 
 
-def rob_fail(rm: str, vm: str, ach: list[str]) -> Rich:
-    return doc(
-        h(sc("🚨 Busted!"), 2),
-        quote(f"{rm} " + sc("tried to rob ") + f"{vm} " + sc("but the police showed up! 🚓"), "KAWAII"),
-        table([[sc("💰 Stolen"), "0 Yen"], [sc("⚖️ Result"), sc("Caught red-handed ❌")]], bordered=True),
-        ach_block(ach),
-        hr() + footer(sc("Better luck next time 🍀")))
+def rob_success(rm: str, vm: str, stolen: str, tax_pct: str, tax: str, net: str, ach: list[str]) -> str:
+    return (f"🏴‍☠️ {rm} " + sc("robbed") + f" {vm}!\n"
+            f"💰 <b>{stolen}</b> " + sc("Yen stolen") + f"  ·  🧾 −{tax} " + sc("tax") + f"\n"
+            f"💴 " + sc("You got") + f" <b>{net}</b> " + sc("Yen") + _ach(ach))
 
 
-def ach_block(names: list[str]) -> str:
-    if not names:
-        return ""
-    return "".join(p(sc("🏅 Achievement unlocked: ") + f"<b>{x}</b> ✨") for x in names)
+def rob_fail(rm: str, vm: str, ach: list[str]) -> str:
+    return (f"🚨 {rm} " + sc("tried to rob") + f" {vm} " + sc("but got caught!") + " 🚓\n"
+            + sc("❌ No Yen stolen") + _ach(ach))
 
 
 # ----------------------------------------------------------------------------- other actions
-def daily_frames() -> list[Rich]:
-    return [frame("🎁", "Opening your daily box…", "Something shiny is inside… ✨", 1, 3, p("🎀 🎁 🎀")),
-            frame("✨", "Sparkles everywhere!", "Almost there… 💫", 2, 3, p("🌟 ✨ 🌟 ✨ 🌟"))]
+def daily_frames() -> list[str]:
+    return [frame("🎁", sc("Opening your daily box…"), 3, 8), frame("✨", sc("Sparkles everywhere!"), 7, 8)]
 
 
-def weekly_frames() -> list[Rich]:
-    return [frame("🎊", "Unwrapping the weekly chest…", "It's heavy! 💰", 1, 3, p("📦 🔒")),
-            frame("🗝️", "Unlocking…", "Click! 🔓", 2, 3, p("🗝️ ✨ 📦"))]
+def weekly_frames() -> list[str]:
+    return [frame("📦", sc("Unwrapping the weekly chest…"), 3, 8), frame("🔓", sc("Unlocking…"), 7, 8)]
 
 
-def work_frames() -> list[Rich]:
-    return [frame("💼", "Heading to work…", "Coffee in hand, deadline in mind ☕", 1, 3, p("🚶 ☕ 🏢")),
-            frame("⌨️", "Grinding…", "Typing, meeting, repeat 🧑‍💻", 2, 3, p("💻 📊 📞"))]
+def work_frames() -> list[str]:
+    return [frame("💼", sc("Heading to work… ☕"), 3, 8), frame("⌨️", sc("Grinding away…"), 7, 8)]
 
 
-def explore_frames(place: str = "") -> list[Rich]:
-    where = place or "the unknown"
-    return [frame("🧭", "Setting out…", f"Off to {where}! 🎒", 1, 3, p("🗺️ 👣 🧭")),
-            frame("🔍", "Searching around…", "Something is glittering over there… 👀", 2, 3, p("🌿 🔍 ✨"))]
+def explore_frames() -> list[str]:
+    return [frame("🧭", sc("Setting out…"), 3, 8), frame("🔍", sc("Searching around…"), 7, 8)]
 
 
-async def play_result(bot: Bot, chat_id: int, frames: list[Rich], result, markup=None, *, thread=None,
+async def play_result(bot: Bot, chat_id: int, frames: list[str], result: str, markup=None, *, thread=None,
                       reply_to=None, message: Message | None = None, delay: float = 0.8) -> None:
     """Animate (unless `result` is an error notice) and then show the result."""
     a = Anim(bot, chat_id, thread=thread, reply_to=reply_to, message=message)
     if not is_error(result):
         await a.play(frames, delay)
     await a.finish(result, markup)
+                          
