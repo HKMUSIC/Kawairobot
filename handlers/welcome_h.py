@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import logging
+import os
+from pathlib import Path
+
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import ChatMemberUpdated, Message
+from aiogram.types import ChatMemberUpdated, FSInputFile, Message
 
 from ..services import groups, moderation as mod
 from ..services.welcome import (DEFAULT_GOODBYE, DEFAULT_WELCOME, get_cfg, patch_cfg, render, send_with_media)
@@ -15,6 +19,27 @@ from .common import cmd_args, is_group
 from .mod_h import _gate
 
 router = Router(name="welcome")
+log = logging.getLogger("kawaii.welcome")
+
+# Circle video sent when the bot is added to a group. File lives in <repo>/assets/intro_circle.mp4.
+# WELCOME_VIDEO_NOTE=<file_id> overrides it, WELCOME_VIDEO_NOTE=off disables it.
+_VIDEO = Path(__file__).resolve().parents[2] / "assets" / "intro_circle.mp4"
+_note = {"file_id": None}
+
+
+async def _send_intro_circle(bot, chat_id: int) -> None:
+    setting = (os.getenv("WELCOME_VIDEO_NOTE") or "").strip()
+    if setting.lower() in {"off", "false", "0", "no"}:
+        return
+    src = _note["file_id"] or setting or (FSInputFile(_VIDEO) if _VIDEO.exists() else None)
+    if not src:
+        return
+    try:
+        msg = await bot.send_video_note(chat_id, src, length=480)
+        if msg.video_note:
+            _note["file_id"] = msg.video_note.file_id  # next groups reuse it without re-uploading
+    except Exception as e:  # noqa: BLE001  decoration only - never block the welcome card
+        log.warning("intro circle video failed: %s", e)
 
 
 @router.my_chat_member()
@@ -22,6 +47,7 @@ async def on_my_status(ev: ChatMemberUpdated):
     if ev.chat.type in ("group", "supergroup"):
         if ev.new_chat_member.status in ("member", "administrator"):
             await groups.touch_group(ev.chat, joined=True)
+            await _send_intro_circle(ev.bot, ev.chat.id)
             await rich.send(ev.bot, ev.chat.id, doc(
                 h(sc("🌸 Thanks for adding KAWAII!"), 2),
                 quote(sc("Make me an admin (delete messages, restrict members) to unlock moderation.")),
