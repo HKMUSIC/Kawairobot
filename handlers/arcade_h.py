@@ -24,6 +24,7 @@ from ..fonts import sc
 from ..games import engine as E
 from ..richfmt import bar, details, doc, h, hr, p, pre, quote, table, ul
 from ..services import moderation as mod, quiz
+from . import chess_h
 from ..services.rewards import reward_game
 from ..services.settings import get_settings
 from ..services.stats import track
@@ -46,11 +47,13 @@ INFO = {
     "wyr": "Vote on a would-you-rather dilemma.",
     "hangman": "Guess the word one letter at a time. 6 mistakes and it's over!",
     "rps": "Rock Paper Scissors - challenge the chat or play against the bot.",
+    "chess": "Full chess on a tap-to-move board. Use /chess to play the bot, or tag / reply to a player with /chess to start a match with them.",
 }
 TITLES = {
     "survival": "⚔️ Kill, Revive & Shield", "bingo": "🎱 Bingo", "wordchain": "🔗 Word Chain", "tod": "🎭 Truth or Dare",
     "mafia": "🕵️ Mafia", "quiz": "🧠 Quiz", "animequiz": "🎌 Anime Quiz", "guesschar": "👤 Guess the Character",
     "emojiquiz": "😀 Emoji Quiz", "wyr": "🤔 Would You Rather?", "hangman": "🔤 Hangman", "rps": "✂️ Rock Paper Scissors",
+    "chess": "♟️ Chess",
 }
 RULES = {
     "bingo": ["2+ players, host starts", "A number is drawn every 6 seconds", "Complete any line and press 🎉 BINGO!"],
@@ -62,6 +65,8 @@ RULES = {
     "guesschar": ["60 seconds", "Type the name in chat", "A hint appears at 30s"],
     "wyr": ["Vote A or B", "Change your vote any time", "Voting closes in 3 minutes"],
     "tod": ["Press a button", "The prompt is for YOU", "Chain as many as you like"],
+    "chess": ["/chess = play the bot · /chess @user (or reply) = play a person", "Tap a piece, then tap a blue dot to move",
+              "Flip Board · Undo · Finish Game live under the board", "Winner earns Yen (games of 5+ moves each)"],
     "quiz": ["First correct answer wins", "One attempt per player", "Owner-capped rewards"],
     "animequiz": ["First correct answer wins", "One attempt per player", "Owner-capped rewards"],
 }
@@ -148,7 +153,8 @@ async def start_game(m: Message, user, bot: Bot, game: str) -> None:
     if game in GROUP_ONLY and not is_group(m.chat):
         return await reply(m, doc(h(sc("🎮 Group game"), 3), p(fmt("This game is played in groups. Add me to a group and use /{g}!", g=game))))
     fn = {"quiz": g_quiz, "animequiz": g_anime, "rps": g_rps, "hangman": g_hangman, "wordchain": g_wordchain,
-          "bingo": g_bingo, "tod": g_tod, "wyr": g_wyr, "emojiquiz": g_emoji, "guesschar": g_char, "mafia": g_mafia}[game]
+          "bingo": g_bingo, "tod": g_tod, "wyr": g_wyr, "emojiquiz": g_emoji, "guesschar": g_char, "mafia": g_mafia,
+          "chess": chess_h.g_chess}[game]
     await fn(m, user, bot)
 
 
@@ -171,6 +177,7 @@ async def cmd_endgame(m: Message, bot: Bot):
     gid = m.chat.id
     for d in (ACTIVE, HM, BG, MF):
         d.pop(gid, None)
+    chess_h.stop_chat_games(gid)
     await reply(m, doc(h(sc("🛑 Games ended"), 3), p(sc("All running games in this chat were stopped."))))
 
 
