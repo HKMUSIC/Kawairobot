@@ -43,10 +43,10 @@ async def _send_intro_circle(bot, chat_id: int) -> None:
 
 
 # (panel, title, description, button label, who) - the group-add card shows one row per entry with its own button
-_QUICK = [("arcade", "🎮 Games", "Quizzes, mafia, bingo, chess…", "▶ Play", "success"),
+_QUICK = [("arcade", "🎮 Games", "Quizzes, mafia, bingo, chess…", "🎮 Play", "success"),
           ("lb", "🏆 Ranks", "Richest, most active, top groups", "🏆 Open", "primary"),
-          ("settings", "⚙️ Settings", "Admins: welcome, anti-spam, locks", "⚙️ Open", "primary"),
-          ("help", "📖 Help", "Every command in one place", "📖 Open", "primary")]
+          ("settings", "⚙️ Settings", "Admins: welcome, anti-spam, locks", "⚙️ Open", None),
+          ("help", "📖 Help", "Every command in one place", "📖 Open", None)]
 
 
 def _quick_classic(username: str):
@@ -206,3 +206,4 @@ async def cmd_removemedia(m: Message, bot):
     await patch_cfg(m.chat.id, media=None)
     await mod.log_action(m.chat.id, m.from_user.id, None, "removemedia")
     await reply(m, fmt("🗑️ Welcome media removed."))
+    
