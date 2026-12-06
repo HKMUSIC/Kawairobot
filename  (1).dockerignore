@@ -1,0 +1,8 @@
+.env
+serviceAccountKey.json
+.git
+.venv
+__pycache__
+*.pyc
+backups
+tests
