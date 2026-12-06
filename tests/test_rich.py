@@ -61,3 +61,60 @@ def test_glyph_swaps_emoji_and_keeps_text():
     assert out == "✿ Wallet ¥ 5,000 ✔"
     assert glyph("🏴‍☠️ x").startswith("☠")
     assert glyph("plain") == "plain"
+
+
+# ----------------------------------------------------------------------------- buttons inside the card
+from types import SimpleNamespace as NS
+
+from kawaii.richfmt import brow, keyboard_to_html, tbtn, with_fallback
+
+
+def _kb(*rows):
+    return NS(inline_keyboard=[list(r) for r in rows])
+
+
+def _b(text, cb=None, url=None, style=None):
+    return NS(text=text, callback_data=cb, url=url, style=style)
+
+
+def test_tbtn_callback_and_url():
+    assert tbtn("▶ Play", data="ar:chess:5", style="success") == \
+        '<tg-button type="callback_data" style="success" data="ar:chess:5">▶ Play</tg-button>'
+    assert tbtn("Add", url="https://t.me/x?startgroup=true&a=1", style="link") == \
+        '<tg-button type="url" url="https://t.me/x?startgroup=true&amp;a=1">Add</tg-button>'   # 'link' is callback-only
+    assert tbtn("<b>Hi</b> & co", data="x") == '<tg-button type="callback_data" data="x">Hi &amp; co</tg-button>'
+
+
+def test_tbtn_validates():
+    import pytest
+    with pytest.raises(ValueError):
+        tbtn("x")
+    with pytest.raises(ValueError):
+        tbtn("x", data="a" * 65)
+
+
+def test_keyboard_to_html_rows():
+    out = keyboard_to_html(_kb([_b("A", "a:1", style="primary"), _b("B", "b:1")], [_b("Go", url="https://t.me/x")]))
+    assert out.count("<tg-button-row>") == 2 and out.count("<tg-button ") == 3
+    assert 'style="primary" data="a:1"' in out and 'type="url" url="https://t.me/x"' in out
+
+
+def test_keyboard_to_html_refuses_what_cannot_be_embedded():
+    assert keyboard_to_html(_kb([_b("A", "a")] * 9)) is None                       # >8 buttons in a row
+    assert keyboard_to_html(_kb(*[[_b("A", "a")] for _ in range(11)])) is None     # >10 rows
+    assert keyboard_to_html(_kb([_b("A", "a")]), used_rows=10) is None             # rows already in the card count
+    assert keyboard_to_html(_kb([NS(text="S", callback_data=None, url=None, style=None)])) is None   # other button types
+    assert keyboard_to_html(_kb()) == ""
+
+
+def test_with_fallback_and_to_legacy_drops_buttons():
+    html = with_fallback(doc(h("T", 2), table([["a", tbtn("Go", data="x")]]), brow(tbtn("B", data="y"))), "KB")
+    assert isinstance(html, Rich) and html.fallback == "KB"
+    out = to_legacy(html)
+    assert "tg-button" not in out and "Go" not in out and "<b>T</b>" in out
+
+
+def test_table_per_column_align():
+    t = table([["a", "b"]], header=["x", "y"], aligns=[None, "center"])
+    assert '<th>x</th>' in t and '<th align="center">y</th>' in t and '<td align="center">b</td>' in t
+    
