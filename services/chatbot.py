@@ -16,7 +16,16 @@ from collections import defaultdict, deque
 log = logging.getLogger("kawaii.chat")
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+DEFAULT_MODEL = "llama-3.3-70b-versatile"
+
+
+def _env(name: str, default: str = "") -> str:
+    """Env value without spaces / stray quotes (Railway and .env pastes often keep them)."""
+    return (os.getenv(name) or default).strip().strip("\"'").strip()
+
+
+def model() -> str:
+    return _env("GROQ_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
 OWNER_HANDLE = "@aiused"
 OWNER_NAME = "Gojo"
 MAX_WORDS = 20                      # chat replies are cut to this many words
@@ -156,25 +165,50 @@ def parse_reply(raw: str) -> tuple[str, str]:
 
 # ----------------------------------------------------------------------------- Groq
 def configured() -> bool:
-    return bool(os.getenv("GROQ_API_KEY", "").strip())
+    return bool(_env("GROQ_API_KEY") or _env("GEMINI_API_KEY"))
 
 
-async def _post(payload: dict) -> str:
+GEMINI_DEFAULT = "gemini-2.5-flash"
+
+
+async def _post_groq(payload: dict) -> str:
     global _session
     import aiohttp
     if _session is None or _session.closed:
         _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25))
-    headers = {"Authorization": f"Bearer {os.getenv('GROQ_API_KEY', '').strip()}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {_env('GROQ_API_KEY')}", "Content-Type": "application/json",
+               "Accept": "application/json", "User-Agent": "kawaii-bot/1.0"}
     for attempt in (1, 2):
         async with _session.post(GROQ_URL, json=payload, headers=headers) as r:
             if r.status == 429 and attempt == 1:
                 await asyncio.sleep(1.5)
                 continue
-            data = await r.json(content_type=None)
+            body = await r.text()
             if r.status != 200:
-                raise RuntimeError(f"groq {r.status}: {str(data)[:200]}")
-            return data["choices"][0]["message"]["content"]
+                raise RuntimeError(f"Groq {r.status}: {body[:200]}")
+            import json
+            return json.loads(body)["choices"][0]["message"]["content"]
     raise RuntimeError("groq retry failed")
+
+
+async def _post_gemini(system: str, hist: list[dict]) -> str:
+    """Google Gemini (free key from aistudio.google.com/apikey) - used when Groq is missing or failing."""
+    global _session
+    import aiohttp
+    import json
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25))
+    mdl = _env("GEMINI_MODEL", GEMINI_DEFAULT) or GEMINI_DEFAULT
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent"
+    body = {"system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user" if m["role"] == "user" else "model", "parts": [{"text": m["content"]}]} for m in hist],
+            "generationConfig": {"temperature": 0.8, "maxOutputTokens": 420}}
+    async with _session.post(url, json=body, headers={"x-goog-api-key": _env("GEMINI_API_KEY"),
+                                                      "Content-Type": "application/json"}) as r:
+        txt = await r.text()
+        if r.status != 200:
+            raise RuntimeError(f"Gemini {r.status}: {txt[:200]}")
+        return json.loads(txt)["candidates"][0]["content"]["parts"][0]["text"]
 
 
 async def ask(chat_id: int, uid: int, text: str, *, name: str = "", is_owner: bool = False) -> tuple[str, str]:
@@ -183,10 +217,27 @@ async def ask(chat_id: int, uid: int, text: str, *, name: str = "", is_owner: bo
            if is_owner else (f"The user's name is {name}." if name else ""))
     h = _hist[(chat_id, uid)]
     h.append({"role": "user", "content": text})
-    msgs = [{"role": "system", "content": PERSONA + ("\n\n" + who if who else "")}, *h]
+    system = PERSONA + ("\n\n" + who if who else "")
+    msgs = [{"role": "system", "content": system}, *h]
+    errors: list[str] = []
+    raw = None
     async with _sem:
-        raw = await _post({"model": MODEL, "messages": msgs, "temperature": 0.8, "max_tokens": 420})
+        if _env("GROQ_API_KEY"):
+            try:
+                raw = await _post_groq({"model": model(), "messages": msgs, "temperature": 0.8, "max_tokens": 420})
+            except Exception as e:  # noqa: BLE001  try the next provider
+                errors.append(str(e))
+                log.warning("groq failed: %s", e)
+        if raw is None and _env("GEMINI_API_KEY"):
+            try:
+                raw = await _post_gemini(system, list(h))
+            except Exception as e:  # noqa: BLE001
+                errors.append(str(e))
+                log.warning("gemini failed: %s", e)
+    if raw is None:
+        h.pop()                                   # don't keep the unanswered message in memory
+        raise RuntimeError(" | ".join(errors) or "no API key set")
     kind, out = parse_reply(raw)
     h.append({"role": "assistant", "content": out if kind == "chat" else "(gave a detailed answer)"})
     return kind, out
-  
+    
