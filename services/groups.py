@@ -11,6 +11,7 @@ from ..db import col, now
 GROUP_DEFAULTS = {
     "antispam": {"enabled": False, "limit": 6, "window": 8, "mute_minutes": 10},
     "antilink": {"enabled": False},
+    "chatbot": False,
     "filters": [], "locks": [], "rules": "", "warn_limit": 3, "warn_action": "mute",
     "quiz": {"enabled": False, "interval_min": None, "duration_min": None, "difficulty": None,
              "reward": None, "bonus": None, "overlap": False, "fixed_times": [], "tz_offset_min": 0},
