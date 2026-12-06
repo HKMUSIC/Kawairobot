@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from aiogram.types import User
 
 from ..db import Increment, col, db, now, transactional
+from .. import animations as anim
 from ..ui import fmt, fmt_dur, mention, n, esc
 from . import survival
 from .cooldown import peek_action, use_action
@@ -215,7 +216,9 @@ async def pick_random_victim(gid: int, robber: int, s: dict) -> tuple[int, int] 
     return None
 
 
-async def do_rob(user: User, gid: int, victim_id: int | None, amount: int | None, victim_is_bot: bool = False) -> str:
+async def do_rob(user: User, gid: int, victim_id: int | None, amount: int | None, victim_is_bot: bool = False,
+                 on_start=None):
+    """on_start(robber_mention, victim_mention) is awaited once the robbery is really going ahead (animation hook)."""
     s = await get_settings()
     if gid >= 0:
         return fmt("🏴‍☠️ Robberies only happen in groups. Use /rob in a group chat!")
@@ -244,6 +247,11 @@ async def do_rob(user: User, gid: int, victim_id: int | None, amount: int | None
         return fmt("🕶️ {w}\n⏳ Try again in {t}", w=what, t=fmt_dur(left))
     names = await get_names([user.id, victim_id])
     rm, vm = mention(user.id, names[user.id]), mention(victim_id, names[victim_id])
+    if on_start is not None:
+        try:
+            await on_start(rm, vm)
+        except Exception:  # noqa: BLE001  the animation must never block the robbery
+            pass
     auto = amount is None
     if auto:
         pct = random.uniform(float(s["rob_auto_min_pct"]), float(s["rob_auto_max_pct"]))
@@ -252,7 +260,7 @@ async def do_rob(user: User, gid: int, victim_id: int | None, amount: int | None
         await col("robbery_logs").document().set({"group_id": gid, "robber_id": user.id, "victim_id": victim_id,
                                                   "success": False, "attempted": amount, "created_at": now()})
         ach = await track(user.id, "rob_fail", gid)
-        return fmt("🚨 {r} tried to rob {v} but got caught!\n❌ No Yen stolen.", r=rm, v=vm) + ach_text(ach)
+        return anim.rob_fail(rm, vm, ach)
     try:
         stolen, tax, net, _ = await _rob_tx(db().transaction(), gid, user.id, victim_id, amount, auto,
                                             float(s["rob_tax"]), s)
@@ -261,8 +269,7 @@ async def do_rob(user: User, gid: int, victim_id: int | None, amount: int | None
                "balance_changed": "💨 The target's balance changed - robbery aborted."}.get(e.code, "❌ Robbery failed.")
         return fmt(msg)
     ach = await track(user.id, "rob_success", gid, amount=stolen)
-    return fmt("🏴‍☠️ {r} robbed {v}!\n\n💰 Stolen: {g} Yen\n🧾 Tax ({p}%): -{t} Yen\n💴 You receive: {nt} Yen",
-               r=rm, v=vm, g=n(stolen), p=f"{float(s['rob_tax']) * 100:g}", t=n(tax), nt=n(net)) + ach_text(ach)
+    return anim.rob_success(rm, vm, n(stolen), f"{float(s['rob_tax']) * 100:g}", n(tax), n(net), ach)
 
 
 async def rob_status(uid: int) -> str:
