@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 from typing import Any
 
 from aiogram import Bot
@@ -76,8 +77,19 @@ def _hard(e: Exception) -> bool:
     return isinstance(e, TelegramNotFound) or "method" in str(e).lower() and "not" in str(e).lower()
 
 
+_BTN = re.compile(r"(<tg-button\b.*?</tg-button>)", re.S)
+
+
+def _glyphize(html: str) -> str:
+    """ICON_STYLE=glyph swaps emoji for symbols in the text - but button labels keep their real emoji icons
+    (unless BUTTON_ICONS=follow)."""
+    if get_config().button_icons == "follow":
+        return glyph(html)
+    return "".join(x if x.startswith("<tg-button") else glyph(x) for x in _BTN.split(str(html)))
+
+
 def _payload(html: str, media: list[dict] | None = None) -> dict:
-    text = glyph(html) if get_config().icon_style == "glyph" else str(html)
+    text = _glyphize(html) if get_config().icon_style == "glyph" else str(html)
     d: dict[str, Any] = {"html": text}
     if media:
         d["media"] = media
