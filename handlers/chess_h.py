@@ -1,8 +1,9 @@
 """Chess: /chess (vs the bot) or /chess @user / reply (vs a player).
 
-The board is a Rich Message table (Bot API 10.1) with coordinates, chess glyphs and grey dots on the legal squares
-(highlighted piece = selected / can be captured). Under it: status box, captured pieces, collapsible move list and
-the buttons. On servers without Rich Messages it falls back to a monospaced <pre> board.
+The board is a Rich Message table (Bot API 10.3). Every piece you can move is an inline <tg-button> INSIDE the table:
+tap the piece, its legal squares turn into tappable dots (a piece that can be captured is a red button), tap the target.
+Flip / Undo / Finish are <tg-button-row>s inside the same card - there is no keyboard under the message.
+On servers without Rich Messages it falls back to a monospaced <pre> board with a classic inline keyboard.
 
 How to move (both work):
   * buttons - tap the piece you want to move (e.g. "Nf3" or "e2"), the board shows its dots, tap the target square
@@ -29,7 +30,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from ..fonts import sc
 from ..games import chess_engine as CE
 from .. import rich
-from ..richfmt import details, doc, esc, p, quote, table
+from ..richfmt import details, doc, esc, p, quote
 from ..services import moderation as mod
 from ..services.rewards import reward_game
 from ..services.settings import get_settings
@@ -155,15 +156,34 @@ def _tg_map(s: dict) -> dict[int, bool]:
     return {sq: _is_capture(bd, mv) for sq, mv in _targets(s).items()}
 
 
-def _cell(s: dict, sq: int, tg: dict[int, bool]) -> str:
-    bd = s["board"]
+def _tb(label: str, data: str, style: str | None = None) -> str:
+    """Inline callback button (valid inside <p>, table cells and <tg-button-row>). style: primary|success|danger|link|None."""
+    st = f' style="{style}"' if style else ""
+    return f'<tg-button type="callback_data"{st} data="{data}">{esc(label)}</tg-button>'
+
+
+def _row(*buttons: str) -> str:
+    return "<tg-button-row>" + "".join(buttons) + "</tg-button-row>"
+
+
+def _cell(s: dict, sq: int, tg: dict[int, bool], movable: set[int]) -> str:
+    bd, gid = s["board"], s["gid"]
     piece = bd.sq[sq]
     dark = ((sq & 7) + (sq >> 3)) % 2 == 0
+    live = not (s["final"] or s["promo"] or s["confirm"]) and _turn_uid(s) != BOT
     if piece == ".":
-        return "●" if sq in tg else ("·" if dark else "\u2003")
+        if sq in tg and live:
+            return _tb("✕" if tg[sq] else "●", f"ch:{gid}:s:{sq}", "link")      # '✕' = en-passant capture
+        return "·" if dark else "\u2003"
     g = GLYPH[piece]
-    if sq == s["sel"] or tg.get(sq):
-        return f"<mark>{g}</mark>"
+    if not live:
+        return g
+    if sq == s["sel"]:
+        return _tb(g, f"ch:{gid}:s:{sq}", "primary")                             # the piece you picked up
+    if tg.get(sq):
+        return _tb(g, f"ch:{gid}:s:{sq}", "danger")                              # can be captured
+    if sq in movable:
+        return _tb(g, f"ch:{gid}:s:{sq}", "link")                                # tap to pick up
     return g
 
 
@@ -174,14 +194,35 @@ def _axes(s: dict) -> tuple[list[int], list[int]]:
 
 def _board_table(s: dict) -> str:
     tg = _tg_map(s)
+    bd = s["board"]
+    movable = {m[0] for m in bd.legal_moves()} if not s["final"] else set()
     ranks, files = _axes(s)
-    letters = [f"<b>{CE.FILES[f]}</b>" for f in files]
-    rows = [[" "] + letters + [" "]]
+    letters = "".join(f'<td align="center"><b>{CE.FILES[f]}</b></td>' for f in files)
+    out = ['<table compact>', f'<tr><td align="center"> </td>{letters}<td align="center"> </td></tr>']
     for r in ranks:
-        lab = f"<b>{r + 1}</b>"
-        rows.append([lab] + [_cell(s, r * 8 + f, tg) for f in files] + [lab])
-    rows.append([" "] + letters + [" "])
-    return table(rows, bordered=False, striped=False, align="center")
+        lab = f'<td align="center"><b>{r + 1}</b></td>'
+        cells = "".join(f'<td align="center">{_cell(s, r * 8 + f, tg, movable)}</td>' for f in files)
+        out.append(f"<tr>{lab}{cells}{lab}</tr>")
+    out.append(f'<tr><td align="center"> </td>{letters}<td align="center"> </td></tr></table>')
+    return "".join(out)
+
+
+def _buttons_html(s: dict) -> str:
+    """Flip / Undo / Finish (and the promotion / confirm questions) as rows inside the card."""
+    gid, bd = s["gid"], s["board"]
+    if s["final"]:
+        return ""
+    if s["promo"]:
+        white = bd.white
+        names = {"q": "Queen", "r": "Rook", "b": "Bishop", "n": "Knight"}
+        pick = [_tb(GLYPH[c.upper() if white else c] + " " + names[c], f"ch:{gid}:p:{c}", "primary") for c in "qrbn"]
+        return _row(*pick[:2]) + _row(*pick[2:]) + _row(_tb("↩️ Cancel", f"ch:{gid}:pc"))
+    if s["confirm"]:
+        return _row(_tb("✅ Yes, finish", f"ch:{gid}:y", "danger"), _tb("❌ No", f"ch:{gid}:n", "success"))
+    names = f"⚪ {_short(_name(s, s['w']))}  vs  {_short(_name(s, s['b']))} ⚫"
+    return (_row(_tb("🔄 Flip Board", f"ch:{gid}:f"), _tb("🕘 Undo", f"ch:{gid}:u"))
+            + _row(_tb("❌ Finish Game", f"ch:{gid}:x"))
+            + _row(_tb(names, f"ch:{gid}:v")))
 
 
 def _rich_doc(s: dict):
@@ -196,6 +237,7 @@ def _rich_doc(s: dict):
         newest_first = [esc(x) for x in reversed(lines)]
         body = "".join(p(x) for x in newest_first[:60])
         blocks.append(details(newest_first[0], body))
+    blocks.append(_buttons_html(s))
     return doc(*blocks)
 
 
@@ -266,7 +308,8 @@ def _keyboard(s: dict) -> InlineKeyboardMarkup:
 async def _put(bot: Bot, s: dict) -> None:
     """Redraw board + status + buttons. A failed edit (deleted message, flood wait) must never kill the game."""
     try:
-        await rich.edit(bot, _rich_doc(s), _keyboard(s), chat_id=s["chat"], message_id=s["mid"], legacy=_legacy(s))
+        await rich.edit(bot, _rich_doc(s), None, chat_id=s["chat"], message_id=s["mid"], legacy=_legacy(s),
+                        legacy_markup=_keyboard(s))
     except TelegramBadRequest as e:
         low = str(e).lower()
         if "not modified" in low:
@@ -295,7 +338,8 @@ async def start_match(bot: Bot, chat_id: int, thread: int | None, host: tuple[in
          "busy": False, "t": time.time(), "lock": asyncio.Lock(), "host": host[0]}
     CH[gid] = s
     try:
-        msg = await rich.send(bot, chat_id, _rich_doc(s), _keyboard(s), legacy=_legacy(s), thread=thread)
+        msg = await rich.send(bot, chat_id, _rich_doc(s), None, legacy=_legacy(s), thread=thread,
+                              legacy_markup=_keyboard(s))
     except Exception:
         CH.pop(gid, None)
         raise
