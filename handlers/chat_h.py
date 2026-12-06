@@ -183,8 +183,10 @@ async def chat(m: Message, bot: Bot):
     try:
         await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
         kind, out = await C.ask(m.chat.id, uid, text, name=m.from_user.first_name or "", is_owner=_is_owner(m))
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
         log.exception("groq failed")
+        if _is_owner(m):                       # the owner sees the real reason, everyone else a cute line
+            return await m.reply("⚠️ " + esc(f"{type(e).__name__}: {e}")[:300])
         return await m.reply(sc("Thoda hang ho gayi… phir bolna 🥺"))
     if kind == "info":
         return await rich.send(bot, m.chat.id, info_card(out), reply_to=m.message_id,
@@ -199,3 +201,4 @@ async def chat(m: Message, bot: Bot):
 @router.message(F.sticker, _sticker_gate)
 async def sticker(m: Message, bot: Bot):
     await _send_sticker(m)
+  
