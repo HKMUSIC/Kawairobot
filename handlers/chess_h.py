@@ -1,7 +1,8 @@
 """Chess: /chess (vs the bot) or /chess @user / reply (vs a player).
 
-The board is a picture (games/chess_render.py) with coordinates, light/grey squares and grey dots on the legal squares
-(red ring = capture). Under it: status box, captured pieces, collapsible move list and the buttons.
+The board is a Rich Message table (Bot API 10.1) with coordinates, chess glyphs and grey dots on the legal squares
+(highlighted piece = selected / can be captured). Under it: status box, captured pieces, collapsible move list and
+the buttons. On servers without Rich Messages it falls back to a monospaced <pre> board.
 
 How to move (both work):
   * buttons - tap the piece you want to move (e.g. "Nf3" or "e2"), the board shows its dots, tap the target square
@@ -23,12 +24,12 @@ import time
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
-from aiogram.types import BufferedInputFile, CallbackQuery, InlineKeyboardMarkup, InputMediaPhoto, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 from ..fonts import sc
 from ..games import chess_engine as CE
-from ..games.chess_render import render_board
-from ..richfmt import esc
+from .. import rich
+from ..richfmt import details, doc, esc, p, quote, table
 from ..services import moderation as mod
 from ..services.rewards import reward_game
 from ..services.settings import get_settings
@@ -146,17 +147,74 @@ def _caption(s: dict) -> str:
     return "\n".join(parts)
 
 
-def _png(s: dict) -> bytes:
+def _tg_map(s: dict) -> dict[int, bool]:
+    """square -> is_capture for the selected piece (empty once the game is over)."""
+    if s["final"]:
+        return {}
     bd = s["board"]
-    tg = {}
-    if not s["final"]:
-        for sq, mv in _targets(s).items():
-            tg[sq] = _is_capture(bd, mv)
-    last = None if not s["last"] else (s["last"][0], s["last"][1])
-    chk = bd.king[bd.white] if bd.in_check() and not s["final"] else None
-    if s["final"] and bd.result()[0] == "checkmate":
-        chk = bd.king[bd.white]
-    return render_board(bd.sq, flip=s["flip"], selected=s["sel"], targets=tg, last=last, check_sq=chk)
+    return {sq: _is_capture(bd, mv) for sq, mv in _targets(s).items()}
+
+
+def _cell(s: dict, sq: int, tg: dict[int, bool]) -> str:
+    bd = s["board"]
+    piece = bd.sq[sq]
+    dark = ((sq & 7) + (sq >> 3)) % 2 == 0
+    if piece == ".":
+        return "●" if sq in tg else ("·" if dark else "\u2003")
+    g = GLYPH[piece]
+    if sq == s["sel"] or tg.get(sq):
+        return f"<mark>{g}</mark>"
+    return g
+
+
+def _axes(s: dict) -> tuple[list[int], list[int]]:
+    """(ranks top->bottom, files left->right) as 0-7 indexes, respecting Flip Board."""
+    return (list(range(8)), list(range(7, -1, -1))) if s["flip"] else (list(range(7, -1, -1)), list(range(8)))
+
+
+def _board_table(s: dict) -> str:
+    tg = _tg_map(s)
+    ranks, files = _axes(s)
+    letters = [f"<b>{CE.FILES[f]}</b>" for f in files]
+    rows = [[" "] + letters + [" "]]
+    for r in ranks:
+        lab = f"<b>{r + 1}</b>"
+        rows.append([lab] + [_cell(s, r * 8 + f, tg) for f in files] + [lab])
+    rows.append([" "] + letters + [" "])
+    return table(rows, bordered=False, striped=False, align="center")
+
+
+def _rich_doc(s: dict):
+    bd = s["board"]
+    blocks = [_board_table(s), quote(s["final"] or _status(s))]
+    lw, lb = bd.captured()
+    if lw or lb:
+        blocks.append(p(f"⚪ {''.join(GLYPH[x] for x in lb) or '–'}    ⚫ {''.join(GLYPH[x] for x in lw) or '–'}"))
+    if bd.sans:
+        sans = bd.sans
+        lines = [f"{i // 2 + 1}. {sans[i]}" + (f" {sans[i + 1]}" if i + 1 < len(sans) else "") for i in range(0, len(sans), 2)]
+        newest_first = [esc(x) for x in reversed(lines)]
+        body = "".join(p(x) for x in newest_first[:60])
+        blocks.append(details(newest_first[0], body))
+    return doc(*blocks)
+
+
+def _legacy(s: dict) -> str:
+    """Classic-message fallback: monospaced board + the old caption."""
+    bd = s["board"]
+    ranks, files = _axes(s)
+    tg = _tg_map(s)
+    head = "   " + " ".join(CE.FILES[f] for f in files)
+    out = [head]
+    for r in ranks:
+        cells = []
+        for f in files:
+            sq = r * 8 + f
+            piece = bd.sq[sq]
+            cells.append(("●" if sq in tg else "·") if piece == "." else GLYPH[piece])
+        out.append(f"{r + 1}  " + " ".join(cells) + f"  {r + 1}")
+    out.append(head)
+    return "<pre>" + esc("\n".join(out)) + "</pre>\n" + _caption(s)
 
 
 def _names_row(s: dict, gid: str) -> list:
@@ -206,10 +264,9 @@ def _keyboard(s: dict) -> InlineKeyboardMarkup:
 
 
 async def _put(bot: Bot, s: dict) -> None:
-    """Redraw picture + caption + buttons. A failed edit (deleted message, flood wait) must never kill the game."""
+    """Redraw board + status + buttons. A failed edit (deleted message, flood wait) must never kill the game."""
     try:
-        media = InputMediaPhoto(media=BufferedInputFile(_png(s), "board.png"), caption=_caption(s), parse_mode="HTML")
-        await bot.edit_message_media(media=media, chat_id=s["chat"], message_id=s["mid"], reply_markup=_keyboard(s))
+        await rich.edit(bot, _rich_doc(s), _keyboard(s), chat_id=s["chat"], message_id=s["mid"], legacy=_legacy(s))
     except TelegramBadRequest as e:
         low = str(e).lower()
         if "not modified" in low:
@@ -238,8 +295,7 @@ async def start_match(bot: Bot, chat_id: int, thread: int | None, host: tuple[in
          "busy": False, "t": time.time(), "lock": asyncio.Lock(), "host": host[0]}
     CH[gid] = s
     try:
-        msg = await bot.send_photo(chat_id, BufferedInputFile(_png(s), "board.png"), caption=_caption(s),
-                                   parse_mode="HTML", reply_markup=_keyboard(s), message_thread_id=thread)
+        msg = await rich.send(bot, chat_id, _rich_doc(s), _keyboard(s), legacy=_legacy(s), thread=thread)
     except Exception:
         CH.pop(gid, None)
         raise
