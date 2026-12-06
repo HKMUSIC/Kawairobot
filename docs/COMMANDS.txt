@@ -33,6 +33,7 @@ groupwar - Weekly group war
 quiz - Start a quiz question
 animequiz - Start an anime quiz
 rps - Rock Paper Scissors
+chess - Play chess (vs bot, or tag a player)
 hangman - Hangman
 wordchain - Word Chain
 bingo - Bingo
