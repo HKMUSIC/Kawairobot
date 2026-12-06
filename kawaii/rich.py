@@ -91,7 +91,9 @@ def as_html(text: str) -> Rich:
 # ----------------------------------------------------------------------------- send / edit
 async def send(bot: Bot, chat_id: int, html: str, markup: InlineKeyboardMarkup | None = None, *,
                legacy: str | None = None, effect: str | None = None, reply_to: int | None = None,
-               thread: int | None = None, media: list[dict] | None = None, silent: bool = False) -> Message:
+               thread: int | None = None, media: list[dict] | None = None, silent: bool = False,
+               legacy_markup: InlineKeyboardMarkup | None = None) -> Message:
+    """legacy_markup: keyboard for the classic fallback when the rich HTML already carries its own <tg-button>s."""
     rp = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True) if reply_to else None
     if enabled():
         try:
@@ -101,9 +103,10 @@ async def send(bot: Bot, chat_id: int, html: str, markup: InlineKeyboardMarkup |
         except (TelegramBadRequest, TelegramNotFound) as e:
             if effect and "effect" in str(e).lower():
                 return await send(bot, chat_id, html, markup, legacy=legacy, effect=None, reply_to=reply_to,
-                                  thread=thread, media=media, silent=silent)
+                                  thread=thread, media=media, silent=silent, legacy_markup=legacy_markup)
             _failed(e, _hard(e))
-    kw: dict = dict(reply_markup=markup, message_thread_id=thread, reply_parameters=rp)
+    kw: dict = dict(reply_markup=legacy_markup if legacy_markup is not None else markup,
+                    message_thread_id=thread, reply_parameters=rp)
     try:
         return await bot.send_message(chat_id, legacy or to_legacy(html), message_effect_id=effect, **kw)
     except TelegramBadRequest as e:
@@ -114,7 +117,7 @@ async def send(bot: Bot, chat_id: int, html: str, markup: InlineKeyboardMarkup |
 
 async def edit(bot: Bot, html: str, markup: InlineKeyboardMarkup | None = None, *, chat_id: int | None = None,
                message_id: int | None = None, inline_message_id: str | None = None,
-               legacy: str | None = None) -> Message | bool | None:
+               legacy: str | None = None, legacy_markup: InlineKeyboardMarkup | None = None) -> Message | bool | None:
     """Returns None when Telegram says 'message is not modified' (that is not an error for us)."""
     if enabled():
         try:
@@ -128,7 +131,8 @@ async def edit(bot: Bot, html: str, markup: InlineKeyboardMarkup | None = None, 
             _failed(e, _hard(e))
     try:
         return await bot.edit_message_text(legacy or to_legacy(html), chat_id=chat_id, message_id=message_id,
-                                           inline_message_id=inline_message_id, reply_markup=markup)
+                                           inline_message_id=inline_message_id,
+                                           reply_markup=legacy_markup if legacy_markup is not None else markup)
     except TelegramBadRequest as e:
         if "not modified" in str(e).lower():
             return None
