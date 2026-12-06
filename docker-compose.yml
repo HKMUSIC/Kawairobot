@@ -1,0 +1,8 @@
+services:
+  kawaii:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./serviceAccountKey.json:/app/serviceAccountKey.json:ro
+      
