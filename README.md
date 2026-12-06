@@ -1,5 +1,7 @@
 # 🌸 KAWAII — Telegram bot, Phase 1
 
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https://github.com/HKMUSIC/Kawairobot)
+
 Python 3.12+ · aiogram 3 · Cloud Firestore (Admin SDK, **no Firebase Storage**) · Bot API 10.x Rich Messages + 9.4 coloured buttons.
 
 > **Status: complete code, NOT yet run against live Telegram/Firestore.** The pure logic (small-caps font, tax,
@@ -51,6 +53,12 @@ Every game, the menus, the quiz and the group welcome are drawn as Rich Messages
 - Moderation/owner command replies are still classic messages.
 
 ## 4c. Deploy on Railway
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new/template?template=https://github.com/HKMUSIC/Kawairobot)
+
+One click: press the button above, fill in the variables below, deploy.
+
+Or manually:
 1. Push this repo to GitHub, then Railway -> **New Project -> Deploy from GitHub repo**. `railway.json` + `Dockerfile` are picked up automatically.
 2. Service -> **Variables**, add:
    - `BOT_TOKEN`, `OWNER_TELEGRAM_ID`
