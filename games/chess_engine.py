@@ -304,6 +304,41 @@ class Board:
         self.unmake(record=False)
         return s
 
+    def parse(self, text: str):
+        """Typed move -> legal move tuple or None. Accepts UCI (e2e4, e7e8q) and SAN (Nf3, exd5, O-O, e8=Q, +/# optional)."""
+        t = (text or "").strip()
+        if not t:
+            return None
+        legal = self.legal_moves()
+        low = t.lower()
+        if len(low) in (4, 5) and low[0] in FILES and low[1] in "12345678" and low[2] in FILES and low[3] in "12345678":
+            promo = low[4] if len(low) == 5 else ""
+            if promo and promo not in "qrbn":
+                return None
+            cand = [m for m in legal if m[0] == parse_sq(low[:2]) and m[1] == parse_sq(low[2:4])]
+            if promo:
+                cand = [m for m in cand if m[2] == promo]
+            elif any(m[2] for m in cand):
+                cand = [m for m in cand if m[2] == "q"]        # "e7e8" -> queen
+            return cand[0] if cand else None
+
+        def norm(x: str) -> str:
+            return x.replace("0", "O").replace("+", "").replace("#", "").replace("=", "").replace("x", "").replace(":", "")
+
+        want = {norm(t)}
+        if low.startswith("o-o"):
+            want = {low.replace("o", "O")}
+        elif t[0] in "nrqk" or (t[0] == "b" and len(t) > 2 and t[1] != "x"):   # 'nf3' -> 'Nf3', 'bc4' -> 'Bc4'
+            want.add(norm(t[0].upper() + t[1:]))
+        if t[-1] in "QRBN":
+            want.add(norm(t)[:-1] + t[-1])
+        if t[-1] in "qrbn":
+            want.add(norm(t)[:-1] + t[-1].upper())
+        for m in legal:
+            if norm(self.san(m)) in want:
+                return m
+        return None
+
     def insufficient_material(self) -> bool:
         minors, bishops_sq = [], []
         for s, p in enumerate(self.sq):
