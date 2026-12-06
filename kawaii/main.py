@@ -21,10 +21,25 @@ warnings.filterwarnings("ignore", message="Detected filter using positional argu
 log = logging.getLogger("kawaii")
 
 
+async def _firestore_check() -> None:
+    """Fail loudly (with a reason) instead of hanging silently when Firestore is unreachable."""
+    from .db import col
+    try:
+        await asyncio.wait_for(col("owner_settings").document("global").get(timeout=15), timeout=20)
+        log.info("Firestore OK")
+    except Exception:
+        log.exception("FIRESTORE CHECK FAILED - bot /start etc. will hang. Check FIREBASE_CREDENTIALS_JSON/PATH, "
+                      "project id, and that a Firestore database (Native mode) is created in Firebase Console")
+        raise
+
+
 async def amain() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", force=True)
+    log.info("Starting KAWAII...")
     cfg = get_config()
-    logging.basicConfig(level=cfg.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger().setLevel(cfg.log_level)
     init_firestore(cfg)
+    await _firestore_check()
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True))
     dp = Dispatcher()
 
@@ -43,6 +58,11 @@ async def amain() -> None:
         except Exception:
             pass
         return True
+    @dp.update.outer_middleware()
+    async def _log_updates(handler, event, data):
+        log.info("update %s received", event.update_id)
+        return await handler(event, data)
+
     for ev in (dp.message, dp.callback_query):
         ev.outer_middleware(MaintenanceMiddleware())
         ev.outer_middleware(ThrottleMiddleware())
@@ -52,7 +72,7 @@ async def amain() -> None:
     for r in (owner_h.router, welcome_h.router, mod_h.router, user_h.router, chess_h.router, arcade_h.router):
         dp.include_router(r)
     me = await bot.get_me()
-    logging.info("KAWAII running as @%s", me.username)
+    log.info("KAWAII running as @%s", me.username)
     asyncio.create_task(scheduler_loop(bot))
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
