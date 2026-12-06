@@ -27,6 +27,7 @@ class Config:
     icon_style: str = "emoji"
     welcome_photo: str | None = None
     welcome_effect: str | None = "5046509860389126442"
+    button_icons: str = "emoji"   # emoji = buttons always keep real emoji icons; follow = obey ICON_STYLE (glyph) too
     inline_buttons: bool = True   # buttons live inside the rich card (like the chess board); off = keyboard under the message
 
 
@@ -58,6 +59,7 @@ def get_config() -> Config:
         icon_style=os.getenv("ICON_STYLE", "emoji").strip().lower(),
         welcome_photo=os.getenv("WELCOME_PHOTO") or None,
         welcome_effect=os.getenv("WELCOME_EFFECT_ID", "5046509860389126442") or None,
+        button_icons=os.getenv("BUTTON_ICONS", "emoji").strip().lower(),
         inline_buttons=_bool("INLINE_BUTTONS", True),
     )
     
