@@ -88,7 +88,7 @@ async def p_profile(c: Ctx):
 GAMES = [("⚔️ Kill, Revive & Shield", "survival", "Group"), ("🎱 Bingo", "bingo", "Group"), ("🔗 Word Chain", "wordchain", "Group"),
          ("🎭 Truth or Dare", "tod", "Group"), ("🕵️ Mafia", "mafia", "Group · 5+"), ("🧠 Quiz", "quiz", "Group"),
          ("🎌 Anime Quiz", "animequiz", "Group"), ("👤 Guess the Character", "guesschar", "Group"), ("😀 Emoji Quiz", "emojiquiz", "Group"),
-         ("🤔 Would You Rather?", "wyr", "Group"), ("🔤 Hangman", "hangman", "Group"), ("✂️ Rock Paper Scissors", "rps", "Anywhere")]
+         ("🤔 Would You Rather?", "wyr", "Group"), ("🔤 Hangman", "hangman", "Group"), ("✂️ Rock Paper Scissors", "rps", "Anywhere"), ("♟️ Chess", "chess", "Anywhere")]
 
 
 @panel("arcade")
@@ -110,7 +110,7 @@ async def p_help(c: Ctx):
                details(sc("🌸 Basics"), cmds("start", "menu", "help", "profile", "bal", "games", "leaderboard"), open_=True),
                details(sc("💴 Yen"), cmds("daily", "weekly", "work", "explore", "rob", "robstatus", "transactions", "inventory", "missions", "achievements", "bounty", "wanted")),
                details(sc("⚔️ Survival"), p("/kill /revive /shield 1d|2d /status /survivors")),
-               details(sc("🎮 Games"), cmds("games", "quiz", "animequiz", "rps", "hangman", "wordchain", "bingo", "tod", "wyr", "emojiquiz", "guesschar", "mafia", "endgame")),
+               details(sc("🎮 Games"), cmds("games", "quiz", "animequiz", "rps", "chess", "hangman", "wordchain", "bingo", "tod", "wyr", "emojiquiz", "guesschar", "mafia", "endgame")),
                details(sc("🏆 Ranks"), cmds("toprich", "topgroups", "toprobbers", "topexplorers", "topplayers", "season", "groupwar")),
                details(sc("🛡️ Admins"), cmds("ban", "unban", "mute", "unmute", "warn", "warnings", "resetwarnings", "purge", "antispam", "antilink", "filter", "unfilter", "lock", "unlock",
                                            "welcome", "setwelcome", "setmedia", "removemedia", "goodbye", "rules", "setrules", "settings", "admins", "logs", "id",
