@@ -8,7 +8,7 @@ from .. import animations as anim
 from .. import rich
 from ..db import now
 from ..fonts import sc
-from ..richfmt import footer, h, hr, quote, table, ul
+from ..richfmt import Rich, footer, h, hr, quote, table, tbtn, ul, with_fallback
 from ..services import economy, leaderboard, quiz, survival
 from ..services.moderation import can
 from ..services.stats import claim_mission
@@ -42,14 +42,25 @@ async def _animated_cmd(m: Message, bot, frames, text) -> None:
 
 # ---------------------------------------------------------------- /start
 def _start_kb(u: int, username: str):
+    """Classic keyboard - only used when Rich Messages are unavailable."""
     return kb(
         [btn("🌸 Open Menu", f"nav:home:{u}", style="primary"), btn("💴 My Wallet", f"nav:wallet:{u}")],
         [btn("🎮 Arcade", f"nav:arcade:{u}", style="success"), btn("📖 Help & Commands", f"nav:help:{u}")],
         [btn("➕ Add me to your group", url=f"https://t.me/{username}?startgroup=true", style="primary")])
 
 
-def _intro_steps(name: str, bonus: int | None, balance: int) -> list[str]:
-    """One block per animation frame; the final message is these blocks joined together."""
+def _start_rows_kb(u: int, username: str):
+    """Rows under the feature table - embedded INSIDE the rich card by rich.send()."""
+    return kb(
+        [btn("🌸 Open Menu", f"nav:home:{u}", style="primary"), btn("📖 Help & Commands", f"nav:help:{u}")],
+        [btn("➕ Add me to your group", url=f"https://t.me/{username}?startgroup=true", style="success")])
+
+
+def _intro_steps(name: str, bonus: int | None, balance: int, u: int | None = None) -> list[str]:
+    """One block per animation frame; the final message is these blocks joined together.
+
+    With `u` the feature table gets a button on every row (final card); without it it is plain text (typing frames).
+    """
     if bonus is not None:
         head = h(sc("🌸 Yokoso to KAWAII!"), 1)
         hello = quote(fmt("Hey {m}! 💗 A whole new world of fun, friends, games and rewards is waiting for you ✨", m=name), "KAWAII")
@@ -59,11 +70,17 @@ def _intro_steps(name: str, bonus: int | None, balance: int) -> list[str]:
         head = h(sc("🌸 Welcome back!"), 1)
         hello = quote(fmt("Good to see you again, {m}! Your adventure continues 💗", m=name), "KAWAII")
         gift = table([[sc("👛 Wallet"), fmt("{b} Yen", b=n(balance))]], bordered=True, striped=True)
-    todo = h(sc("🌷 What can you do?"), 4) + table([
-        [sc("🎮 Arcade"), sc("12 games · quizzes, mafia, bingo")],
-        [sc("💴 Economy"), sc("Earn, explore, rob and spend Yen")],
-        [sc("🏆 Ranks"), sc("Climb the global leaderboard")],
-        [sc("🛡️ Survival"), sc("Kill, revive and shield")]], bordered=False, striped=True)
+    feats = [(sc("🎮 Arcade"), sc("12 games · quizzes, mafia, bingo"), ("▶ " + sc("Play"), f"nav:arcade:{u}", "success")),
+             (sc("💴 Economy"), sc("Earn, explore, rob and spend Yen"), ("💴 " + sc("Wallet"), f"nav:wallet:{u}", "primary")),
+             (sc("🏆 Ranks"), sc("Climb the global leaderboard"), ("🏆 " + sc("Ranks"), f"nav:lb:{u}", "primary")),
+             (sc("🛡️ Survival"), sc("Kill, revive and shield"), ("⚔️ " + sc("Open"), f"ar:survival:{u}", "success"))]
+    if u is None:
+        trows = [[a, b] for a, b, _ in feats]
+        aligns = None
+    else:
+        trows = [[a, b, tbtn(lbl, data=cb, style=st)] for a, b, (lbl, cb, st) in feats]
+        aligns = [None, None, "center"]
+    todo = h(sc("🌷 What can you do?"), 4) + table(trows, bordered=False, striped=True, aligns=aligns)
     return [head, hello, gift, todo, hr() + footer(sc("Your adventure starts now 💗"))]
 
 
@@ -75,7 +92,7 @@ async def cmd_start(m: Message, bot) -> None:
     u = m.from_user.id
     me = await bot.me()
     bonus = int((await get_settings())["welcome_bonus"]) if granted else None
-    steps = _intro_steps(mention(u, m.from_user.first_name), bonus, await get_balance(u))
+    name, balance = mention(u, m.from_user.first_name), await get_balance(u)
     cfg = get_config()
     media = None
     photo = ""
@@ -84,8 +101,9 @@ async def cmd_start(m: Message, bot) -> None:
         media = [{"id": "banner", "media": {"type": "photo", "media": cfg.welcome_photo}}]
     if m.chat.type == "private":
         # typing/streaming intro (sendRichMessageDraft); silently skipped if the server doesn't support it
-        await rich.typewriter(bot, m.chat.id, steps, loader=sc("Waking up Kawaii…"))
-    await rich.send(bot, m.chat.id, photo + "".join(steps), _start_kb(u, me.username),
+        await rich.typewriter(bot, m.chat.id, _intro_steps(name, bonus, balance), loader=sc("Waking up Kawaii…"))
+    card = with_fallback(Rich(photo + "".join(_intro_steps(name, bonus, balance, u))), _start_kb(u, me.username))
+    await rich.send(bot, m.chat.id, card, _start_rows_kb(u, me.username),
                     effect=cfg.welcome_effect if (granted and m.chat.type == "private") else None, media=media,
                     thread=m.message_thread_id if m.is_topic_message else None)
 

@@ -6,15 +6,15 @@ from pathlib import Path
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import ChatMemberUpdated, FSInputFile, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, FSInputFile, Message
 
 from ..services import groups, moderation as mod
 from ..services.welcome import (DEFAULT_GOODBYE, DEFAULT_WELCOME, get_cfg, patch_cfg, render, send_with_media)
 from ..services.wallet import touch_user
 from .. import rich
 from ..fonts import sc
-from ..richfmt import doc, footer, h, quote, table
-from ..ui import esc, fmt, reply
+from ..richfmt import Rich, doc, footer, h, quote, table, tbtn, with_fallback
+from ..ui import btn, esc, fmt, kb, reply
 from .common import cmd_args, is_group
 from .mod_h import _gate
 
@@ -42,17 +42,59 @@ async def _send_intro_circle(bot, chat_id: int) -> None:
         log.warning("intro circle video failed: %s", e)
 
 
+# (panel, title, description, button label, who) - the group-add card shows one row per entry with its own button
+_QUICK = [("arcade", "🎮 Games", "Quizzes, mafia, bingo, chess…", "▶ Play", "success"),
+          ("lb", "🏆 Ranks", "Richest, most active, top groups", "🏆 Open", "primary"),
+          ("settings", "⚙️ Settings", "Admins: welcome, anti-spam, locks", "⚙️ Open", "primary"),
+          ("help", "📖 Help", "Every command in one place", "📖 Open", "primary")]
+
+
+def _quick_classic(username: str):
+    """Classic keyboard - only used when Rich Messages are unavailable."""
+    rows = [[btn(f"{t}", f"wl:{k}") for k, t, *_ in _QUICK[i:i + 2]] for i in range(0, len(_QUICK), 2)]
+    rows.append([btn("💬 Start me in DM", url=f"https://t.me/{username}?start=hi", style="success")])
+    return kb(*rows)
+
+
+def _quick_card(username: str) -> Rich:
+    trows = [[sc(t), sc(d), tbtn(sc(lbl), data=f"wl:{k}", style=st)] for k, t, d, lbl, st in _QUICK]
+    card = doc(
+        h(sc("🌸 Thanks for adding KAWAII!"), 2),
+        quote(sc("Make me an admin (delete messages, restrict members) to unlock moderation.")),
+        table(trows, bordered=False, striped=True, aligns=[None, None, "center"]),
+        footer(sc("Let's play! 💗")))
+    return with_fallback(card, _quick_classic(username))
+
+
 @router.my_chat_member()
 async def on_my_status(ev: ChatMemberUpdated):
     if ev.chat.type in ("group", "supergroup"):
         if ev.new_chat_member.status in ("member", "administrator"):
             await groups.touch_group(ev.chat, joined=True)
             await _send_intro_circle(ev.bot, ev.chat.id)
-            await rich.send(ev.bot, ev.chat.id, doc(
-                h(sc("🌸 Thanks for adding KAWAII!"), 2),
-                quote(sc("Make me an admin (delete messages, restrict members) to unlock moderation.")),
-                table([[sc("Admins"), "/settings"], [sc("Everyone"), "/games /daily /leaderboard"]], bordered=False, striped=True),
-                footer(sc("Let's play! 💗"))))
+            me = await ev.bot.me()
+            dm = kb([btn("💬 Start me in DM", url=f"https://t.me/{me.username}?start=hi", style="success")])
+            await rich.send(ev.bot, ev.chat.id, _quick_card(me.username), dm)
+
+
+@router.callback_query(F.data.startswith("wl:"))
+async def cb_quick(q: CallbackQuery, bot):
+    """Buttons on the group-add card are for everybody: each press opens that panel as a NEW message for the presser."""
+    from .common import Ctx
+    from .panels import PANELS, settings_panel
+    name = q.data.split(":", 1)[1]
+    if name not in {k for k, *_ in _QUICK} or not q.message:
+        return await q.answer()
+    chat = q.message.chat
+    await touch_user(q.from_user)
+    if name == "settings":
+        if not await mod.can(bot, chat.id, q.from_user.id, "welcome"):
+            return await q.answer(fmt("🚫 Only group admins can open settings."), show_alert=True)
+        text, markup = await settings_panel(Ctx(bot, q.from_user, chat))
+    else:
+        text, markup = await PANELS[name](Ctx(bot, q.from_user, chat))
+    await q.answer()
+    await reply(q.message, text, markup)
 
 
 @router.message(F.new_chat_members)

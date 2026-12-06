@@ -9,7 +9,7 @@ from ..services.stats import mission_progress, season_key
 from ..services.wallet import get_names, get_user_doc, get_wallet, list_transactions
 from ..db import col, now
 from ..fonts import sc
-from ..richfmt import details, doc, h, p, quote, table
+from ..richfmt import details, doc, h, p, quote, table, tbtn, with_fallback
 from ..ui import btn, esc, fmt, fmt_dur, kb, mention, n, nav
 from .common import Ctx, is_group
 
@@ -93,12 +93,14 @@ GAMES = [("⚔️ Kill, Revive & Shield", "survival", "Group"), ("🎱 Bingo", "
 
 @panel("arcade")
 async def p_arcade(c: Ctx):
+    """/games: one table - game name | where it can be played | its own button on the same row (inside the card)."""
     u = c.user.id
-    rows = [[btn(t, f"ar:{g}:{u}") for t, g, _ in GAMES[i:i + 2]] for i in range(0, len(GAMES), 2)]
-    rows.append(nav(u, "home"))
+    rows = [[sc(t), sc(w), tbtn("▶ " + sc("Play"), data=f"ar:{g}:{u}", style="success" if w == "Anywhere" else "primary")]
+            for t, g, w in GAMES]
     text = doc(h(sc("🎮 KAWAII Arcade"), 2), quote(sc("Pick a game! Most games are played inside groups.")),
-               details(sc("All games"), table([[sc(t), sc(w)] for t, _, w in GAMES], header=[sc("Game"), sc("Where")], striped=True), open_=True))
-    return text, kb(*rows)
+               table(rows, header=[sc("Game"), sc("Where"), ""], striped=True, aligns=[None, None, "center"]))
+    classic = [[btn(t, f"ar:{g}:{u}") for t, g, _ in GAMES[i:i + 2]] for i in range(0, len(GAMES), 2)] + [nav(u, "home")]
+    return with_fallback(text, kb(*classic)), kb(nav(u, "home"))
 
 
 @panel("help")
