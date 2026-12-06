@@ -91,11 +91,19 @@ GAMES = [("⚔️ Kill, Revive & Shield", "survival", "Group"), ("🎱 Bingo", "
          ("🤔 Would You Rather?", "wyr", "Group"), ("🔤 Hangman", "hangman", "Group"), ("✂️ Rock Paper Scissors", "rps", "Anywhere"), ("♟️ Chess", "chess", "Anywhere")]
 
 
+# Play-button colour per game: red = dark/dangerous games, blue = brain games, green = party games
+GAME_STYLE = {"survival": "danger", "mafia": "danger", "tod": "danger",
+              "quiz": "primary", "animequiz": "primary", "guesschar": "primary", "emojiquiz": "primary", "wyr": "primary",
+              "chess": "primary", "bingo": "success", "wordchain": "success", "hangman": "success", "rps": "success"}
+GAME_ICON = {"survival": "⚔️", "bingo": "🎱", "wordchain": "🔗", "tod": "🎭", "mafia": "🕵️", "quiz": "🧠", "animequiz": "🎌",
+             "guesschar": "👤", "emojiquiz": "😀", "wyr": "🤔", "hangman": "🔤", "rps": "✂️", "chess": "♟️"}
+
+
 @panel("arcade")
 async def p_arcade(c: Ctx):
     """/games: one table - game name | where it can be played | its own button on the same row (inside the card)."""
     u = c.user.id
-    rows = [[sc(t), sc(w), tbtn("▶ " + sc("Play"), data=f"ar:{g}:{u}", style="success" if w == "Anywhere" else "primary")]
+    rows = [[sc(t), sc(w), tbtn(GAME_ICON.get(g, "▶️") + " " + sc("Play"), data=f"ar:{g}:{u}", style=GAME_STYLE.get(g))]
             for t, g, w in GAMES]
     text = doc(h(sc("🎮 KAWAII Arcade"), 2), quote(sc("Pick a game! Most games are played inside groups.")),
                table(rows, header=[sc("Game"), sc("Where"), ""], striped=True, aligns=[None, None, "center"]))
@@ -258,3 +266,4 @@ async def p_ach(c: Ctx):
         prog = "" if done else f" ({min(st.get(a['stat'], 0), a['target'])}/{a['target']})"
         lines.append(f"{'🏅' if done else '▫️'} {esc(a['name'])}{prog} · 💴 {n(a['reward'])}")
     return fmt("🏅 <b>Achievements</b>\n\n") + "\n".join(lines), kb(nav(c.user.id, "wallet"))
+        
