@@ -50,22 +50,40 @@ def fmt_dur(seconds: float) -> str:
     return " ".join(p for p in parts if p) or "0s"
 
 
-_DANGER = {"cancel", "ban", "stop", "delete", "remove", "dare", "maintenance"}
-_SUCCESS = {"claim", "join", "start", "daily", "weekly", "buy", "shield", "revive", "send", "confirm", "accept", "bingo", "toggle", "work", "arcade"}
-_PRIMARY = {"back", "home", "refresh", "menu", "next", "prev", "dashboard", "sections", "help", "wallet"}
+# Colour plan (kept deliberately calm - most buttons are plain grey so the coloured ones mean something):
+#   green  = do it / earn / start      blue = open a main section      red = risky or destructive      grey = everything else
+_DANGER = {"kill", "rob", "wanted", "ban", "cancel", "stop", "delete", "remove", "dare", "finish", "bounty", "mute",
+           "warn", "maintenance"}
+_SUCCESS = {"claim", "join", "start", "daily", "weekly", "work", "play", "buy", "shield", "revive", "send", "confirm",
+            "accept", "bingo", "toggle", "arcade", "yes"}
+_PRIMARY = {"home", "menu", "wallet", "profile", "explore", "missions", "dashboard"}
+_ICONS_BY_WORD = {"daily": "🎁", "weekly": "🎀", "work": "💼", "explore": "🧭", "wallet": "💴", "home": "🏠", "back": "🔙",
+                  "refresh": "🔄", "next": "➡️", "prev": "⬅️", "help": "📖", "play": "▶️", "start": "▶️", "join": "➕",
+                  "claim": "🎁", "cancel": "✖️", "confirm": "✅", "profile": "👤", "settings": "⚙️", "menu": "🌸"}
 
 
 def _auto_style(text: str, cb: str | None) -> str:
-    """Every button gets a colour: meaning-based when obvious, otherwise alternating blue/green."""
+    """Meaning-based colour; anything unknown stays grey (no random blue/green any more)."""
     words = re.findall(r"[a-z]+", text.lower())
     ws = set(words)
-    if ws & _DANGER and len(words) <= 2:
+    if ws & _DANGER and len(words) <= 3:
         return "danger"
-    if ws & _PRIMARY:
-        return "primary"
     if ws & _SUCCESS:
         return "success"
-    return "primary" if (sum((cb or text).encode()) % 2 == 0) else "success"
+    if ws & _PRIMARY:
+        return "primary"
+    return "none"
+
+
+def _auto_icon(text: str) -> str:
+    """Every button gets an icon: labels that start with plain letters get one from their first known word."""
+    t = text.strip()
+    if not t or ord(t[0]) > 127 or t[0].isdigit():
+        return text
+    for w in re.findall(r"[a-z]+", t.lower()):
+        if w in _ICONS_BY_WORD:
+            return f"{_ICONS_BY_WORD[w]} {t}"
+    return text
 
 
 def btn(text: str, cb: str | None = None, *, url: str | None = None, style: str | None = None,
@@ -82,7 +100,9 @@ def btn(text: str, cb: str | None = None, *, url: str | None = None, style: str 
         kw["style"] = style  # Bot API 9.4: primary (blue) | success (green) | danger (red). Pass style="none" to opt out.
     if icon and icon in _ICONS:
         kw["icon_custom_emoji_id"] = _ICONS[icon]  # only if the bot is eligible; label keeps a normal emoji fallback
-    if cfg.icon_style == "glyph":
+    if not raw:
+        text = _auto_icon(text)
+    if cfg.icon_style == "glyph" and cfg.button_icons == "follow":
         text = glyph(text)
     return InlineKeyboardButton(text=text if raw else sc(text), callback_data=cb, url=url, **kw)
 
@@ -94,9 +114,9 @@ def kb(*rows) -> InlineKeyboardMarkup:
 def nav(uid: int, back: str | None = None, refresh: str | None = None) -> list:
     row = []
     if back:
-        row.append(btn("🔙 Back", f"nav:{back}:{uid}"))
+        row.append(btn("🔙 Back", f"nav:{back}:{uid}", style="none"))
     if refresh:
-        row.append(btn("🔄 Refresh", f"nav:{refresh}:{uid}"))
+        row.append(btn("🔄 Refresh", f"nav:{refresh}:{uid}", style="none"))
     row.append(btn("🏠 Home", f"nav:home:{uid}", style="primary"))
     return row
 
@@ -123,3 +143,4 @@ async def show(event: Message | CallbackQuery, text, markup: InlineKeyboardMarku
         await event.answer()
     else:
         await reply(event, text, markup)
+        
