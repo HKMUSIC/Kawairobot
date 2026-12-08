@@ -11,7 +11,7 @@ from aiogram.types import ErrorEvent
 
 from .config import get_config
 from .db import init_firestore
-from .handlers import arcade_h, chat_h, chess_h, mod_h, owner_h, user_h, welcome_h
+from .handlers import arcade_h, chat_h, chess_h, mod_h, owner_h, smart_h, user_h, welcome_h
 from .middlewares import MaintenanceMiddleware, ProtectionMiddleware, ThrottleMiddleware, TrackerMiddleware
 from .services import quiz  # noqa: F401  (registers scheduler jobs)
 from .fonts import sc
@@ -69,11 +69,12 @@ async def amain() -> None:
         ev.outer_middleware(TrackerMiddleware())
     dp.message.outer_middleware(ProtectionMiddleware())
     # order matters: owner first (filtered), then moderation/welcome, user commands, chess typing, chat (only when triggered), arcade (text-game catch-all last)
-    for r in (owner_h.router, welcome_h.router, mod_h.router, user_h.router, chess_h.router, chat_h.router, arcade_h.router):
+    for r in (owner_h.router, welcome_h.router, mod_h.router, user_h.router, chess_h.router, smart_h.router, chat_h.router, arcade_h.router):
         dp.include_router(r)
     me = await bot.get_me()
     log.info("KAWAII running as @%s", me.username)
     asyncio.create_task(scheduler_loop(bot))
+    asyncio.create_task(smart_h.alert_loop(bot))
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 
