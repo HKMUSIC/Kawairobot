@@ -118,7 +118,7 @@ async def _wants(m: Message, bot: Bot, *, text: bool) -> bool:
     r = m.reply_to_message
     if r and r.from_user and r.from_user.id == bot.id:
         return True
-    return text and C.triggered(m.text or "", (await bot.me()).username or "")
+    return text and C.triggered(m.text or m.caption or "", (await bot.me()).username or "")
 
 
 async def _text_gate(m: Message, bot: Bot) -> bool:
@@ -175,9 +175,10 @@ async def chat(m: Message, bot: Bot):
         return
     _last_msg[uid] = t
     me = (await bot.me()).username or ""
-    text = C.strip_trigger(m.text, me) or "hi"
+    text = C.strip_trigger(m.text or m.caption or "", me) or ("ye photo kaisi hai?" if m.photo else "hi")
 
-    math = C.try_math(text)
+    photo = m.photo or (m.reply_to_message.photo if m.reply_to_message else None)
+    math = None if photo else C.try_math(text)
     if math:
         return await rich.send(bot, m.chat.id, math_card(*math), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
@@ -188,6 +189,14 @@ async def chat(m: Message, bot: Bot):
             notes, recent = await memory.context(bot, m.chat.id, m.from_user)
         except Exception:  # noqa: BLE001  memory must never block a reply
             log.exception("memory load failed")
+        if photo:
+            try:
+                data = await bot.download(photo[-1])
+                seen = await C.see(data.read())
+                notes += "\nThe user is showing you a photo. You can see it. What is in it: " + seen
+            except Exception:  # noqa: BLE001
+                log.exception("vision failed")
+                notes += "\nThe user sent a photo but it did not load. Say so and ask them to resend."
         kind, out, fact = await C.ask(m.chat.id, uid, text, name=m.from_user.first_name or "",
                                       is_owner=_is_owner(m), notes=notes, recent=recent)
         try:
@@ -211,7 +220,16 @@ async def chat(m: Message, bot: Bot):
         await _send_sticker(m)
 
 
+async def _photo_gate(m: Message, bot: Bot) -> bool:
+    return bool(m.photo) and await _wants(m, bot, text=True)
+
+
+@router.message(F.photo, _photo_gate)
+async def photo_chat(m: Message, bot: Bot):
+    await chat(m, bot)
+
+
 @router.message(F.sticker, _sticker_gate)
 async def sticker(m: Message, bot: Bot):
     await _send_sticker(m)
-  
+
