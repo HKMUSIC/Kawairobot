@@ -27,7 +27,7 @@ from ..db import ArrayUnion, col
 from ..fonts import sc
 from ..richfmt import Rich, doc, esc, footer, h, p, quote, table, ul
 from ..services import chatbot as C
-from ..services import groups
+from ..services import groups, memory
 
 log = logging.getLogger("kawaii.chat")
 router = Router(name="chat")
@@ -38,6 +38,7 @@ STICKER_GAP = 40                      # ...and at least this many seconds apart 
 _last_sticker: dict[int, float] = {}
 _last_msg: dict[int, float] = {}      # per-user flood guard
 _stickers: dict = {"ids": None}
+_bot: dict = {}
 
 
 def _is_owner(m: Message) -> bool:
@@ -47,17 +48,35 @@ def _is_owner(m: Message) -> bool:
 # ------------------------------------------------------------------ stickers
 async def _sticker_ids() -> list[str]:
     if _stickers["ids"] is None:
-        ids = list(C.DEFAULT_STICKERS)
-        try:
-            snap = await col("owner_settings").document("kawaii_stickers").get()
-            ids += (snap.to_dict() or {}).get("ids", []) if snap.exists else []
-        except Exception:  # noqa: BLE001  stickers are decoration
-            log.exception("sticker list load failed")
-        _stickers["ids"] = list(dict.fromkeys(ids))
+        snap = await col("owner_settings").document("kawaii_stickers").get()
+        data = (snap.to_dict() or {}) if snap.exists else {}
+        removed = set(data.get("removed", []))
+        keep = []
+        for sid in dict.fromkeys(C.DEFAULT_STICKERS + data.get("ids", [])):
+            try:                              # unique id is the only stable way to match a sticker
+                if (await _bot["bot"].get_file(sid)).file_unique_id not in removed:
+                    keep.append(sid)
+            except TelegramAPIError:
+                log.warning("unusable sticker id %s", sid[:12])
+        _stickers["ids"] = keep
     return _stickers["ids"]
 
 
+async def add_sticker(st) -> None:
+    ref = col("owner_settings").document("kawaii_stickers")
+    data = (await ref.get()).to_dict() or {}
+    await ref.set({"ids": list(dict.fromkeys(data.get("ids", []) + [st.file_id])),
+                   "removed": [x for x in data.get("removed", []) if x != st.file_unique_id]}, merge=True)
+    _stickers["ids"] = None
+
+
+async def remove_sticker(st) -> None:
+    await col("owner_settings").document("kawaii_stickers").set({"removed": ArrayUnion([st.file_unique_id])}, merge=True)
+    _stickers["ids"] = None
+
+
 async def _send_sticker(m: Message) -> None:
+    _bot["bot"] = m.bot
     ids = await _sticker_ids()
     for _ in range(3):
         if not ids:
@@ -86,24 +105,6 @@ async def toggle(m: Message):
     if on and not C.configured():
         return await m.reply(sc("On to ho gayi boss, par GROQ_API_KEY set nahi hai - tab tak chup rahungi 🥺"))
     await m.reply(sc("Aa gayi boss, ab sabse baat karungi 💫" if on else "Theek hai boss, main chup ho gayi 🤐"))
-
-
-def _sticker_add_msg(m: Message) -> bool:
-    return bool(m.text and C.STICKER_ADD_RE.match(m.text))
-
-
-@router.message(_sticker_add_msg)
-async def sticker_add(m: Message):
-    if not _is_owner(m):
-        return
-    st = m.reply_to_message.sticker if m.reply_to_message else None
-    if not st:
-        return await m.reply(sc("Kisi sticker par reply karke likho: kawai sticker add"))
-    await col("owner_settings").document("kawaii_stickers").set({"ids": ArrayUnion([st.file_id])}, merge=True)
-    ids = await _sticker_ids()
-    if st.file_id not in ids:
-        ids.append(st.file_id)
-    await m.reply(sc(f"Sticker yaad kar liya boss 💗 ({len(ids)} total)"))
 
 
 # ------------------------------------------------------------------ gate: should she answer this message?
@@ -182,12 +183,24 @@ async def chat(m: Message, bot: Bot):
                                thread=m.message_thread_id if m.is_topic_message else None)
     try:
         await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
-        kind, out = await C.ask(m.chat.id, uid, text, name=m.from_user.first_name or "", is_owner=_is_owner(m))
+        notes, recent = "", []
+        try:
+            notes, recent = await memory.context(bot, m.chat.id, m.from_user)
+        except Exception:  # noqa: BLE001  memory must never block a reply
+            log.exception("memory load failed")
+        kind, out, fact = await C.ask(m.chat.id, uid, text, name=m.from_user.first_name or "",
+                                      is_owner=_is_owner(m), notes=notes, recent=recent)
+        try:
+            await memory.save(m.chat.id, uid, C.history(m.chat.id, uid), fact)
+        except Exception:  # noqa: BLE001
+            log.exception("memory save failed")
     except Exception as e:  # noqa: BLE001
         log.exception("groq failed")
-        if _is_owner(m):                       # the owner sees the real reason, everyone else a cute line
-            return await m.reply("⚠️ " + esc(f"{type(e).__name__}: {e}")[:300])
-        return await m.reply(sc("Thoda hang ho gayi… phir bolna 🥺"))
+        try:                                   # errors go to the owner's DM, never into the chat
+            await bot.send_message(get_config().owner_id, "⚠️ " + esc(f"{type(e).__name__}: {e}"[:300]))
+        except TelegramAPIError:
+            pass
+        return await m.reply("Ek sec, net atak gaya… phir bolo na 🥺")
     if kind == "info":
         return await rich.send(bot, m.chat.id, info_card(out), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
