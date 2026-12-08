@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import logging
 import operator
 import os
@@ -66,6 +67,8 @@ CHAT RULES (normal talk):
 - Never invent live prices. For trading questions explain simply, never promise profit or give sure-shot buy/sell calls.
 - If they share something worth remembering (name, likes, birthday), add a last line: MEM:: short fact
 - Never explain yourself, never give lectures, never write "as an AI". Just stay Kawaii.
+
+WHAT YOU CAN DO (say so if asked): chat, maths, facts, see photos, live crypto prices, price alerts, time reminders, remember people.
 
 OWNER:
 - Your owner/creator is {OWNER_HANDLE} (name: {OWNER_NAME}). Only when someone asks who your owner / creator / developer / source is, answer proudly and a bit tangy in one line with {OWNER_HANDLE} and the name {OWNER_NAME}.
@@ -197,6 +200,18 @@ async def _post_groq(payload: dict) -> str:
             import json
             return json.loads(body)["choices"][0]["message"]["content"]
     raise RuntimeError("groq retry failed")
+
+
+async def see(image: bytes) -> str:
+    """Describe a photo with a vision model; the persona then answers from this description."""
+    url = "data:image/jpeg;base64," + base64.b64encode(image).decode()
+    prompt = ("Describe this image in under 80 words: subject (real or cartoon), setting, mood, style, any visible text. "
+              "Do not identify real people from their face or body.")
+    raw = await _post_groq({"model": _env("GROQ_VISION_MODEL") or "qwen/qwen3.8-27b", "max_tokens": 1500,
+                            "messages": [{"role": "user", "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": url}}]}]})
+    return re.sub(r"<think>.*?(</think>|$)", "", raw or "", flags=re.S).strip()[:700]
 
 
 async def _post_gemini(system: str, hist: list[dict]) -> str:
