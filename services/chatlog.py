@@ -7,7 +7,7 @@ from collections import defaultdict, deque
 
 from aiogram import BaseMiddleware
 
-from . import groups
+from . import gaali, groups
 
 log = logging.getLogger("kawaii.chatlog")
 GROUPS = {"group", "supergroup"}
@@ -15,13 +15,13 @@ LOG: dict[int, deque] = defaultdict(lambda: deque(maxlen=60))
 SONGS: deque = deque(maxlen=300)
 
 
-def add(m) -> None:
+def add(m) -> str | None:
     u = m.from_user
     if not u or u.is_bot or m.via_bot:
-        return
+        return None
     txt = (m.text or m.caption or "").strip()
     if txt.startswith("/"):
-        return
+        return None
     if m.audio:
         a = m.audio
         title = a.title or (a.file_name or "").rsplit(".", 1)[0] or "unknown"
@@ -32,6 +32,8 @@ def add(m) -> None:
         txt = "[photo]" if m.photo else "[sticker]" if m.sticker else "[voice]" if m.voice else ""
     if txt:
         LOG[m.chat.id].append((u.first_name or "user", txt[:200]))
+        return txt
+    return None
 
 
 def context(chat_id: int, n: int = 35) -> str:
@@ -46,7 +48,9 @@ class LogMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         try:
             if event.chat.type in GROUPS and (await groups.get_gs(event.chat.id)).get("chatbot"):
-                add(event)
+                txt = add(event)
+                if txt:
+                    await gaali.learn(txt)
         except Exception:  # noqa: BLE001  logging must never break a handler
             log.debug("chatlog failed", exc_info=True)
         return await handler(event, data)
