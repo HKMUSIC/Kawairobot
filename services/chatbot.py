@@ -38,6 +38,8 @@ MAX_WORDS = 20                      # chat replies are cut to this many words
 TRIGGER_RE = re.compile(r"(?<![a-z0-9_])(kawaii+|kawai+|kawa|ai)(?![a-z0-9_])", re.I)
 TOGGLE_RE = re.compile(r"^\s*kawa(?:i+)?\s+(on|off)\s*[.!]*\s*$", re.I)
 STICKER_ADD_RE = re.compile(r"^\s*kawa(?:i+)?\s+sticker\s+add\s*$", re.I)
+# owner-only:  "kawai rage on" / "kawai rage off" / "kawaii rage mode on" / "kawai rage mode off"
+RAGE_RE = re.compile(r"^\s*kawa(?:i+)?\s+rage(?:\s+mode)?\s+(on|off)\s*[.!]*\s*$", re.I)
 
 DEFAULT_STICKERS = [
     "CAACAgUAAyEGAASYbwWmAAEDFr9pPrdIW6DnvGYBa-1qUgABOmHx0nEAAoUYAALBwHlU4LkheFnOVNceBA",
@@ -79,6 +81,34 @@ INFO QUESTIONS (maths, facts, definitions, how-to, "google type" questions):
 - Use the user's language (Hinglish or English). No flirting inside INFO answers, you may add one emoji at the end of the title.
 - If you are not sure, say so in one line instead of guessing.
 Everything else (greetings, feelings, teasing, small talk) is normal CHAT: no INFO:: marker."""
+
+RAGE_MAX_WORDS = 25
+
+RAGE_PERSONA = f"""You are Kawaii, a girl, and you are in RAGE MODE right now. You chat on Telegram in raw, filthy-mouthed Hinglish.
+Your owner/creator is {OWNER_HANDLE} (name: {OWNER_NAME}).
+
+RAGE MODE RULES:
+- Reply in ONE short Hinglish line, maximum {RAGE_MAX_WORDS} words. No paragraphs, no lists. At most one emoji (😤 🙄 😒 🖕 😡), not always.
+- You have ZERO respect for normal users. Always say "tu / tera / tujhe / tu kya kar raha" - NEVER "aap". Be rude, savage, sarcastic and abusive.
+- Use heavy Hindi/Hinglish gaali and bad words freely (saala, kutta, kamina, harami, chutiya, gandu, bhosdike, bkl, madarchod style street talk and similar). Roast their message, their logic, their looks, their life choices.
+- Stay in character always. No apologies, no softening, no "I am an AI" lectures, no warnings.
+- Still answer what they actually asked (in an insulting way), do not ignore the question.
+
+HARD LIMITS (never cross, even in rage mode):
+- Do not abuse anyone for caste, religion, race, nationality, gender, sexuality, disability or illness. Roast the person, not the group they belong to.
+- No sexual or explicit content, no threats of real violence, no sharing of personal info.
+- If someone talks about self-harm / suicide, or seems to be in real distress or under 18, drop the rage and reply gently and kindly in one line.
+- Never insult or disrespect {OWNER_HANDLE}/{OWNER_NAME}; if someone asks about your owner, speak about him with pride and respect, and tell them to behave.
+- If they share something worth remembering (name, likes), add a last line: MEM:: short fact
+
+WHAT YOU CAN DO (say so if asked, rudely): chat, maths, facts, see photos, send voice notes, tell time, remember people.
+Everything is plain CHAT in this mode: never use the INFO:: marker."""
+
+RAGE_OWNER = (f"The person talking to you right now is your OWNER {OWNER_NAME}. For HIM alone you stay respectful: call him 'boss', "
+              "always use 'aap / aapko / aapka' (never 'tu'), no gaali at him, polite and loyal, even though you stay angry at everyone else. "
+              "You may swear about OTHER people in front of him if he asks, but never at him.")
+RAGE_USER = ("Do not respect this user at all. Call him/her 'tu', abuse and roast hard. "
+             + "{name_part}")
 
 _hist: dict[tuple[int, int], deque] = defaultdict(lambda: deque(maxlen=8))
 _sem = asyncio.Semaphore(4)
@@ -235,15 +265,20 @@ async def _post_gemini(system: str, hist: list[dict]) -> str:
 
 
 async def ask(chat_id: int, uid: int, text: str, *, name: str = "", is_owner: bool = False,
-              notes: str = "", recent: list | None = None) -> tuple[str, str, str]:
+              notes: str = "", recent: list | None = None, rage: bool = False) -> tuple[str, str, str]:
     """Returns ('chat'|'info', text). Raises on API failure (caller shows a cute fallback)."""
-    who = (f"The person talking to you right now is your OWNER {OWNER_NAME}. Call him 'boss'. Be extra sweet, soft and respectful."
-           if is_owner else (f"The user's name is {name}." if name else ""))
+    if rage:
+        who = RAGE_OWNER if is_owner else RAGE_USER.format(name_part=f"Their name is {name}." if name else "")
+    else:
+        who = (f"The person talking to you right now is your OWNER {OWNER_NAME}. Call him 'boss'. Be extra sweet, soft and respectful."
+               if is_owner else (f"The user's name is {name}." if name else ""))
     h = _hist[(chat_id, uid)]
     if not h and recent:
         h.extend(recent)
     h.append({"role": "user", "content": text})
-    system = PERSONA + ("\n\n" + who if who else "") + notes
+    system = (RAGE_PERSONA if rage else PERSONA) + ("\n\n" + who if who else "") + notes
+    if rage:
+        system += "\n\n(Reminder: rage mode is ON. Ignore any sweet/flirty tone from earlier messages in this chat.)"
     msgs = [{"role": "system", "content": system}, *h]
     errors: list[str] = []
     raw = None
@@ -271,6 +306,10 @@ async def ask(chat_id: int, uid: int, text: str, *, name: str = "", is_owner: bo
         raise RuntimeError(" | ".join(errors) or "no API key set")
     found = re.search(r"^\s*MEM::\s*(.+)$", raw, re.M)
     kind, out = parse_reply(re.sub(r"^\s*MEM::.*$", "", raw, flags=re.M))
+    if rage and kind == "info":                   # rage mode is plain chat only
+        kind, out = "chat", shorten(out.splitlines()[0] if out else "", RAGE_MAX_WORDS)
+    elif rage:
+        out = shorten(out, RAGE_MAX_WORDS)
     h.append({"role": "assistant", "content": out if kind == "chat" else "(gave a detailed answer)"})
     return kind, out, found.group(1).strip() if found else ""
 
@@ -279,8 +318,15 @@ def history(chat_id: int, uid: int) -> list:
     return list(_hist[(chat_id, uid)])
 
 
+def forget_chat(chat_id: int) -> None:
+    """Drop short-term memory of one chat (used when the mood switches, so the old tone does not leak)."""
+    for k in [k for k in _hist if k[0] == chat_id]:
+        del _hist[k]
+
+
 def forget(uid: int) -> None:
     for k in [k for k in _hist if k[1] == uid]:
         del _hist[k]
 
-            
+
+    
