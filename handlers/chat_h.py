@@ -6,6 +6,8 @@
 * Normal talk = one short Hinglish line (+ a sticker now and then). Maths / "google type" questions come back as a
   Rich Message card.
 * Owner (OWNER_TELEGRAM_ID) is called "boss". Anyone asking who the owner is gets @aiused / Gojo.
+* Owner types `kawai rage on` / `kawai rage off` (groups and private) for RAGE MODE: she drops the sweet girlfriend act, talks
+  to everyone with "tu" + gaali, but stays respectful ("aap", "boss") with the owner only. Saved per chat.
 * Owner can teach stickers: reply to a sticker with  `kawai sticker add`  (sticker ids are per-bot, so the ones from
   your old bot may not work here - this fixes it).
 """
@@ -117,6 +119,24 @@ async def toggle(m: Message):
     await m.reply(sc("Aa gayi boss, ab sabse baat karungi 💫" if on else "Theek hai boss, main chup ho gayi 🤐"))
 
 
+# ------------------------------------------------------------------ owner: rage mode on / off
+def _rage_msg(m: Message) -> bool:
+    return bool(m.text and C.RAGE_RE.match(m.text))
+
+
+@router.message(_rage_msg)
+async def rage_toggle(m: Message):
+    if not _is_owner(m):
+        return await m.reply("Tu hota kaun hai mujhe gussa dilane wala? Sirf boss ka hukum chalta hai 😤")
+    on = C.RAGE_RE.match(m.text).group(1).lower() == "on"
+    await groups.patch_gs(m.chat.id, {"rage": on})
+    C.forget_chat(m.chat.id)                       # old sweet / angry tone must not leak into the new mood
+    if on:
+        await m.reply("Rage mode ON 😡 Boss aapke liye sab ok hai, baaki sab ki aaj khair nahi.")
+    else:
+        await m.reply(sc("Rage mode off ho gaya boss, ab main phir se pyaari bachi ban gayi 🥰"))
+
+
 # ------------------------------------------------------------------ gate: should she answer this message?
 async def _wants(m: Message, bot: Bot, *, text: bool) -> bool:
     if not m.from_user or m.from_user.is_bot or m.via_bot:
@@ -192,6 +212,11 @@ async def chat(m: Message, bot: Bot):
     if math:
         return await rich.send(bot, m.chat.id, math_card(*math), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
+    rage = False
+    try:
+        rage = bool((await groups.get_gs(m.chat.id)).get("rage"))
+    except Exception:  # noqa: BLE001  a settings hiccup must not stop the chat
+        log.exception("rage flag load failed")
     try:
         await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
         notes, recent = "", []
@@ -215,7 +240,7 @@ async def chat(m: Message, bot: Bot):
                 log.exception("vision failed")
                 notes += "\nThe user sent a photo but it did not load. Say so and ask them to resend."
         kind, out, fact = await C.ask(m.chat.id, uid, text, name=m.from_user.first_name or "",
-                                      is_owner=_is_owner(m), notes=notes, recent=recent)
+                                      is_owner=_is_owner(m), notes=notes, recent=recent, rage=rage)
         try:
             await memory.save(m.chat.id, uid, C.history(m.chat.id, uid), fact)
         except Exception:  # noqa: BLE001
@@ -226,7 +251,8 @@ async def chat(m: Message, bot: Bot):
             await bot.send_message(get_config().owner_id, "⚠️ " + esc(f"{type(e).__name__}: {e}"[:300]))
         except TelegramAPIError:
             pass
-        return await m.reply("Ek sec, net atak gaya… phir bolo na 🥺")
+        return await m.reply("Net atak gaya, thodi der baad bol 😒" if rage and not _is_owner(m)
+                             else "Ek sec, net atak gaya… phir bolo na 🥺")
     if kind == "info":
         return await rich.send(bot, m.chat.id, info_card(out), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
