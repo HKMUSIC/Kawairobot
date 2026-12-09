@@ -20,6 +20,7 @@ GAP = 90                                              # seconds between auto voi
 SAMPLE = "Heyy, main Kawaii hoon. Aaj tumne kuch khaya ya nahi? Batao na, kya chal raha hai?"
 GEMINI_VOICES = ("Leda", "Kore", "Aoede", "Zephyr", "Achernar")
 _last: dict[int, float] = {}
+_key_cool: dict[str, float] = {}      # gemini key -> time until we skip it (quota hit)
 _pause_until = 0.0
 _session = None
 last_error = ""
@@ -29,6 +30,12 @@ def _env(k: str, d: str = "") -> str:
     return (os.getenv(k) or d).strip().strip("\"'")
 
 
+def gemini_keys() -> list[str]:
+    """GEMINI_API_KEY first, then any extras from GEMINI_VOICE_KEYS (comma or space separated)."""
+    raw = [_env("GEMINI_API_KEY")] + re.split(r"[,\s]+", _env("GEMINI_VOICE_KEYS"))
+    return list(dict.fromkeys(k.strip("\"'") for k in raw if k.strip("\"'")))
+
+
 def provider() -> str:
     p = _env("VOICE_PROVIDER").lower()
     if p:
@@ -36,9 +43,18 @@ def provider() -> str:
     return "sarvam" if _env("SARVAM_API_KEY") else "elevenlabs" if _env("ELEVENLABS_API_KEY") else "gemini"
 
 
-def ready() -> bool:
+def _has(name: str) -> bool:
     return bool({"sarvam": _env("SARVAM_API_KEY"), "elevenlabs": _env("ELEVENLABS_API_KEY"),
-                 "gemini": _env("GEMINI_API_KEY"), "edge": "free"}.get(provider()))
+                 "gemini": gemini_keys(), "edge": "free"}.get(name))
+
+
+def fallbacks() -> list[str]:
+    """VOICE_FALLBACK=edge (or sarvam,elevenlabs) is tried when the main provider fails. Off by default."""
+    return [p for p in re.split(r"[,\s]+", _env("VOICE_FALLBACK").lower()) if p and p != provider() and _has(p)]
+
+
+def ready() -> bool:
+    return _has(provider()) or bool(fallbacks())
 
 
 def _clean(text: str) -> str:
@@ -76,8 +92,23 @@ async def _gemini(text: str, voice: str) -> bytes:
                                              "note to a friend, natural casual pace: " + text}]}],
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {
                 "prebuiltVoiceConfig": {"voiceName": voice or _env("KAWAII_VOICE", "Leda")}}}}}
-    raw = await _post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                      {"x-goog-api-key": _env("GEMINI_API_KEY")}, body)
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    keys = [k for k in gemini_keys() if _key_cool.get(k, 0) < time.time()]
+    if not keys:
+        raise RuntimeError("gemini: saari keys ki limit abhi khatam hai (thodi der baad chalegi)")
+    err = None
+    for k in keys:                                   # next key only when this one hit its quota
+        try:
+            raw = await _post(url, {"x-goog-api-key": k}, body)
+            break
+        except RuntimeError as e:
+            if not re.search(r"HTTP (429|403)|RESOURCE_EXHAUSTED|quota", str(e), re.I):
+                raise
+            _key_cool[k] = time.time() + 900         # skip this key for 15 minutes
+            log.warning("gemini key ...%s limit hit, switching to next: %s", k[-4:], str(e)[:120])
+            err = e
+    else:
+        raise err
     part = json.loads(raw)["candidates"][0]["content"]["parts"][0]["inlineData"]
     rate = re.search(r"rate=(\d+)", part.get("mimeType", ""))
     return await _to_ogg(base64.b64decode(part["data"]), rate.group(1) if rate else "24000")
@@ -110,16 +141,20 @@ async def _edge(text: str, voice: str) -> bytes:
 
 
 async def synth(text: str, voice: str = "") -> bytes | None:
-    """Text -> ogg/opus bytes, or None on any problem (reason in `last_error`)."""
+    """Text -> ogg/opus bytes, or None on any problem (reason in `last_error`). Tries VOICE_FALLBACK providers next."""
     global _pause_until, last_error
-    try:
-        fn = {"sarvam": _sarvam, "elevenlabs": _eleven, "gemini": _gemini, "edge": _edge}[provider()]
-        return await fn(text, voice)
-    except Exception as e:  # noqa: BLE001  voice is a bonus; never break the chat
-        last_error = (f"{type(e).__name__}: {e}" if str(e) else f"{type(e).__name__} (provider ne time pe jawab nahi diya)")[:300]
-        _pause_until = time.time() + 300                 # quota / outage: stay quiet for 5 minutes
-        log.warning("voice failed: %s", last_error)
-        return None
+    fns = {"sarvam": _sarvam, "elevenlabs": _eleven, "gemini": _gemini, "edge": _edge}
+    for i, name in enumerate([provider()] + fallbacks()):
+        if not _has(name):
+            continue
+        try:
+            return await fns[name](text, voice if i == 0 else "")
+        except Exception as e:  # noqa: BLE001  voice is a bonus; never break the chat
+            last_error = f"{name}: " + (f"{type(e).__name__}: {e}" if str(e) else f"{type(e).__name__} (time pe jawab nahi diya)")
+            last_error = last_error[:300]
+            log.warning("voice failed (%s)", last_error)
+    _pause_until = time.time() + 300                 # everything failed: stay quiet for 5 minutes
+    return None
 
 
 async def maybe(m, user_text: str, out: str) -> bool:
