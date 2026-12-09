@@ -4,3 +4,4 @@ google-cloud-firestore>=2.16
 python-dotenv>=1.0
 pillow>=10.1
 pytest>=8
+edge-tts>=7.0.0
