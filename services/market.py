@@ -82,3 +82,4 @@ def when(text: str, now: datetime | None = None) -> datetime | None:
     if re.search(r"\bkal\b", t):
         return at + timedelta(days=1)
     return at if at > now else at + timedelta(days=1)
+         
