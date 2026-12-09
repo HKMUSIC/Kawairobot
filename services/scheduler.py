@@ -63,16 +63,20 @@ async def scheduler_loop(bot, interval: float = 10.0) -> None:
             # recover jobs stuck in 'running' (crash mid-job) after 5 minutes.
             # Isolated so a missing index here can never block the due-jobs query below.
             try:
-                stuck = col("scheduled_jobs").where("status", "==", "running").where("claimed_at", "<=", t - timedelta(minutes=5))
-                async for d in stuck.limit(20).stream():
-                    await d.reference.update({"status": "pending"})
+                cut = t - timedelta(minutes=5)           # filtered here, so no composite index is needed
+                async for d in col("scheduled_jobs").where("status", "==", "running").limit(200).stream():
+                    if (d.to_dict().get("claimed_at") or t) <= cut:
+                        await d.reference.update({"status": "pending"})
             except Exception as e:
                 if not getattr(loop_state, "warned", False):
                     log.warning("stuck-job recovery disabled until its Firestore index exists: %s", str(e)[:300])
                     loop_state.warned = True
-            due = col("scheduled_jobs").where("status", "==", "pending").where("run_at", "<=", t).limit(25)
-            refs = [d.reference async for d in due.stream()]
+            pend = [d async for d in col("scheduled_jobs").where("status", "==", "pending").limit(500).stream()]
+            due = sorted((d for d in pend if d.to_dict().get("run_at") and d.to_dict()["run_at"] <= t),
+                         key=lambda d: d.to_dict()["run_at"])
+            refs = [d.reference for d in due[:25]]
             await asyncio.gather(*(_run_one(bot, r) for r in refs))
         except Exception:
             log.exception("scheduler tick failed")
         await asyncio.sleep(interval)
+        
