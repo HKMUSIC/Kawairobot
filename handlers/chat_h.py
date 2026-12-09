@@ -27,7 +27,7 @@ from ..db import ArrayUnion, col
 from ..fonts import sc
 from ..richfmt import Rich, doc, esc, footer, h, p, quote, table, ul
 from ..services import chatbot as C
-from ..services import groups, memory
+from ..services import chatlog, groups, memory
 
 log = logging.getLogger("kawaii.chat")
 router = Router(name="chat")
@@ -189,6 +189,8 @@ async def chat(m: Message, bot: Bot):
             notes, recent = await memory.context(bot, m.chat.id, m.from_user)
         except Exception:  # noqa: BLE001  memory must never block a reply
             log.exception("memory load failed")
+        if m.chat.type in GROUPS:
+            notes += chatlog.context(m.chat.id)
         if photo:
             try:
                 data = await bot.download(photo[-1])
