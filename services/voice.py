@@ -51,7 +51,7 @@ async def _post(url: str, headers: dict, body: dict) -> bytes:
     global _session
     import aiohttp
     if _session is None or _session.closed:
-        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90))
     async with _session.post(url, json=body, headers=headers) as r:
         raw = await r.read()
         if r.status != 200:
@@ -116,7 +116,7 @@ async def synth(text: str, voice: str = "") -> bytes | None:
         fn = {"sarvam": _sarvam, "elevenlabs": _eleven, "gemini": _gemini, "edge": _edge}[provider()]
         return await fn(text, voice)
     except Exception as e:  # noqa: BLE001  voice is a bonus; never break the chat
-        last_error = f"{type(e).__name__}: {e}"[:300]
+        last_error = (f"{type(e).__name__}: {e}" if str(e) else f"{type(e).__name__} (provider ne time pe jawab nahi diya)")[:300]
         _pause_until = time.time() + 300                 # quota / outage: stay quiet for 5 minutes
         log.warning("voice failed: %s", last_error)
         return None
