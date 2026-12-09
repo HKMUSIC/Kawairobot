@@ -12,6 +12,7 @@ GROUP_DEFAULTS = {
     "antispam": {"enabled": False, "limit": 6, "window": 8, "mute_minutes": 10},
     "antilink": {"enabled": False},
     "chatbot": False,
+    "rage": False,
     "filters": [], "locks": [], "rules": "", "warn_limit": 3, "warn_action": "mute",
     "quiz": {"enabled": False, "interval_min": None, "duration_min": None, "difficulty": None,
              "reward": None, "bonus": None, "overlap": False, "fixed_times": [], "tz_offset_min": 0},
@@ -59,3 +60,4 @@ async def touch_member(gid: int, uid: int) -> None:
         await col("user_group_stats").document(f"{gid}_{uid}").set(
             {"group_id": gid, "user_id": uid, "last_seen": now()}, merge=True)
         _seen_members.add((gid, uid))
+        
