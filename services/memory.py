@@ -30,6 +30,9 @@ async def context(bot, chat_id: int, user) -> tuple[str, list[dict]]:
     notes = ""
     if mem.get("facts"):
         notes += "\nThings you remember about this person: " + "; ".join(mem["facts"])
+    if old.get("nick"):
+        notes += (f"\nBoss saved the nickname {old['nick']!r} for this person: call them by it. If they ask why you "
+                  "call them that, say playfully that boss had it saved (tumhe nahi pata? save karwaya gaya tha).")
     if changes:
         notes += "\nThey just changed (mention it casually once): " + "; ".join(changes)
     return notes, mem.get("recent", [])
@@ -47,3 +50,4 @@ async def forget(uid: int) -> None:
     async for d in col("chat_memory").where("uid", "==", uid).stream():
         await d.reference.delete()
     await col("chat_people").document(str(uid)).delete()
+    
