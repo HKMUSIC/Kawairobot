@@ -14,7 +14,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from ..db import col, now
 from ..fonts import sc
 from ..services import chatbot as C
-from ..services import chatlog, emojis
+from ..services import chatlog, emojis, voice
 from ..services import market as M
 from ..services import memory
 from ..ui import esc
@@ -47,6 +47,8 @@ async def _action(m: Message, bot: Bot) -> dict | bool:
             return {"act": "add"}
     if t.startswith("/") or not await chat_h._wants(m, bot, text=True):
         return False
+    if chat_h._is_owner(m) and re.search(r"voice\s*test", t, re.I):
+        return {"act": "voicetest"}
     if FORGET_RE.search(t):
         return {"act": "forget"}
     if r and r.from_user and not r.from_user.is_bot and chat_h._is_owner(m):
@@ -137,6 +139,8 @@ async def teach(m: Message, bot: Bot):
 @router.message(F.text, _action)
 async def smart(m: Message, bot: Bot, act: str, nick: str = ""):
     uid, text = m.from_user.id, m.text
+    if act == "voicetest":
+        return await voice.preview(m)
     if act == "time":
         n = datetime.now(M.IST)
         return await emojis.reply(m, f"🕒 {n:%I:%M %p}, {n:%A %d %B %Y} (IST)")
@@ -242,4 +246,3 @@ async def alert_loop(bot: Bot) -> None:
             log.exception("alert tick failed")
         tick += 1
         await asyncio.sleep(15)
-        
