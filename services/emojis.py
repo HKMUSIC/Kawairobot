@@ -75,4 +75,3 @@ async def reply(m, text: str, **kw):
             _off_until = time.time() + 600
             log.warning("custom emoji refused (owner Premium?): %s", e)
     return await m.reply(text, **kw)
-  

@@ -79,4 +79,3 @@ async def scheduler_loop(bot, interval: float = 10.0) -> None:
         except Exception:
             log.exception("scheduler tick failed")
         await asyncio.sleep(interval)
-        
