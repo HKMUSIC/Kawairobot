@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import re
@@ -27,7 +28,7 @@ from ..db import ArrayUnion, col
 from ..fonts import sc
 from ..richfmt import Rich, doc, esc, footer, h, p, quote, table, ul
 from ..services import chatbot as C
-from ..services import chatlog, groups, memory
+from ..services import chatlog, emojis, groups, memory
 
 log = logging.getLogger("kawaii.chat")
 router = Router(name="chat")
@@ -51,23 +52,32 @@ async def _sticker_ids() -> list[str]:
         snap = await col("owner_settings").document("kawaii_stickers").get()
         data = (snap.to_dict() or {}) if snap.exists else {}
         removed = set(data.get("removed", []))
-        keep = []
-        for sid in dict.fromkeys(C.DEFAULT_STICKERS + data.get("ids", [])):
-            try:                              # unique id is the only stable way to match a sticker
-                if (await _bot["bot"].get_file(sid)).file_unique_id not in removed:
-                    keep.append(sid)
-            except TelegramAPIError:
-                log.warning("unusable sticker id %s", sid[:12])
+        gate = asyncio.Semaphore(8)
+
+        async def _ok(sid: str) -> bool:      # unique id is the only stable way to match a sticker
+            async with gate:
+                try:
+                    return (await _bot["bot"].get_file(sid)).file_unique_id not in removed
+                except TelegramAPIError:
+                    log.warning("unusable sticker id %s", sid[:12])
+                    return False
+        every = list(dict.fromkeys(C.DEFAULT_STICKERS + data.get("ids", [])))
+        keep = [s for s, ok in zip(every, await asyncio.gather(*[_ok(s) for s in every])) if ok]
         _stickers["ids"] = keep
     return _stickers["ids"]
 
 
-async def add_sticker(st) -> None:
+async def add_stickers(sts) -> None:
     ref = col("owner_settings").document("kawaii_stickers")
     data = (await ref.get()).to_dict() or {}
-    await ref.set({"ids": list(dict.fromkeys(data.get("ids", []) + [st.file_id])),
-                   "removed": [x for x in data.get("removed", []) if x != st.file_unique_id]}, merge=True)
+    gone = {s.file_unique_id for s in sts}
+    await ref.set({"ids": list(dict.fromkeys(data.get("ids", []) + [s.file_id for s in sts]))[-400:],
+                   "removed": [x for x in data.get("removed", []) if x not in gone]}, merge=True)
     _stickers["ids"] = None
+
+
+async def add_sticker(st) -> None:
+    await add_stickers([st])
 
 
 async def remove_sticker(st) -> None:
@@ -215,7 +225,7 @@ async def chat(m: Message, bot: Bot):
     if kind == "info":
         return await rich.send(bot, m.chat.id, info_card(out), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
-    await m.reply(esc(out))
+    await emojis.reply(m, esc(out))
     now = time.monotonic()
     if random.random() < STICKER_CHANCE and now - _last_sticker.get(m.chat.id, 0) > STICKER_GAP:
         _last_sticker[m.chat.id] = now
