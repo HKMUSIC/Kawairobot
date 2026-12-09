@@ -38,7 +38,7 @@ def provider() -> str:
 
 def ready() -> bool:
     return bool({"sarvam": _env("SARVAM_API_KEY"), "elevenlabs": _env("ELEVENLABS_API_KEY"),
-                 "gemini": _env("GEMINI_API_KEY")}.get(provider()))
+                 "gemini": _env("GEMINI_API_KEY"), "edge": "free"}.get(provider()))
 
 
 def _clean(text: str) -> str:
@@ -96,15 +96,24 @@ async def _eleven(text: str, voice: str) -> bytes:
         raise RuntimeError("ELEVENLABS_VOICE_ID not set")
     raw = await _post(f"https://api.elevenlabs.io/v1/text-to-speech/{vid}?output_format=mp3_44100_64",
                       {"xi-api-key": _env("ELEVENLABS_API_KEY")},
-                      {"text": text, "model_id": _env("ELEVENLABS_MODEL", "eleven_multilingual_v2")})
+                      {"text": text, "model_id": _env("ELEVENLABS_MODEL", "eleven_v4")})
     return await _to_ogg(raw)
+
+
+async def _edge(text: str, voice: str) -> bytes:
+    import edge_tts                                  # free, no key (unofficial Microsoft endpoint)
+    comm = edge_tts.Communicate(text, voice or _env("EDGE_VOICE", "hi-IN-SwaraNeural"))
+    mp3 = b"".join([c["data"] async for c in comm.stream() if c["type"] == "audio"])
+    if not mp3:
+        raise RuntimeError("edge-tts returned no audio")
+    return await _to_ogg(mp3)
 
 
 async def synth(text: str, voice: str = "") -> bytes | None:
     """Text -> ogg/opus bytes, or None on any problem (reason in `last_error`)."""
     global _pause_until, last_error
     try:
-        fn = {"sarvam": _sarvam, "elevenlabs": _eleven, "gemini": _gemini}[provider()]
+        fn = {"sarvam": _sarvam, "elevenlabs": _eleven, "gemini": _gemini, "edge": _edge}[provider()]
         return await fn(text, voice)
     except Exception as e:  # noqa: BLE001  voice is a bonus; never break the chat
         last_error = f"{type(e).__name__}: {e}"[:300]
