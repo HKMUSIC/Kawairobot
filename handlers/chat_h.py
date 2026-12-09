@@ -30,7 +30,7 @@ from ..db import ArrayUnion, col
 from ..fonts import sc
 from ..richfmt import Rich, doc, esc, footer, h, p, quote, table, ul
 from ..services import chatbot as C
-from ..services import chatlog, emojis, groups, memory, voice
+from ..services import chatlog, emojis, gaali, groups, memory, voice
 
 log = logging.getLogger("kawaii.chat")
 router = Router(name="chat")
@@ -207,16 +207,17 @@ async def chat(m: Message, bot: Bot):
     me = (await bot.me()).username or ""
     text = C.strip_trigger(m.text or m.caption or "", me) or ("ye photo kaisi hai?" if m.photo else "hi")
 
-    photo = m.photo or (m.reply_to_message.photo if m.reply_to_message else None)
-    math = None if photo else C.try_math(text)
-    if math:
-        return await rich.send(bot, m.chat.id, math_card(*math), reply_to=m.message_id,
-                               thread=m.message_thread_id if m.is_topic_message else None)
     rage = False
     try:
         rage = bool((await groups.get_gs(m.chat.id)).get("rage"))
     except Exception:  # noqa: BLE001  a settings hiccup must not stop the chat
         log.exception("rage flag load failed")
+
+    photo = m.photo or (m.reply_to_message.photo if m.reply_to_message else None)
+    math = None if photo or rage else C.try_math(text)       # rage mode = plain roast text, no cards
+    if math:
+        return await rich.send(bot, m.chat.id, math_card(*math), reply_to=m.message_id,
+                               thread=m.message_thread_id if m.is_topic_message else None)
     try:
         await bot.send_chat_action(m.chat.id, ChatAction.TYPING)
         notes, recent = "", []
@@ -224,7 +225,14 @@ async def chat(m: Message, bot: Bot):
             notes, recent = await memory.context(bot, m.chat.id, m.from_user)
         except Exception:  # noqa: BLE001  memory must never block a reply
             log.exception("memory load failed")
-        if voice.WANTS_RE.search(text):
+        if rage:
+            try:
+                book = await gaali.sample()
+            except Exception:  # noqa: BLE001
+                book = []
+            if book:
+                notes += "\nGAALI LEARNED FROM THIS CHAT (use some of these words/phrases in your own reply): " + " | ".join(book)
+        if voice.WANTS_RE.search(text) and not rage:
             notes += ("\nThey asked you to say something as a voice note. You CAN send voice notes: your reply is sent as a "
                       "voice message, so reply with only the words to be spoken, short and in character. Never say it is "
                       "not possible." if voice.available() else
@@ -253,9 +261,11 @@ async def chat(m: Message, bot: Bot):
             pass
         return await m.reply("Net atak gaya, thodi der baad bol 😒" if rage and not _is_owner(m)
                              else "Ek sec, net atak gaya… phir bolo na 🥺")
-    if kind == "info":
+    if kind == "info" and not rage:
         return await rich.send(bot, m.chat.id, info_card(out), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
+    if rage:                                   # text only: no voice note, no sticker
+        return await emojis.reply(m, esc(out))
     if await voice.maybe(m, text, out):
         return
     await emojis.reply(m, esc(out))
