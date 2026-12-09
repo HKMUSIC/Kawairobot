@@ -28,7 +28,7 @@ from ..db import ArrayUnion, col
 from ..fonts import sc
 from ..richfmt import Rich, doc, esc, footer, h, p, quote, table, ul
 from ..services import chatbot as C
-from ..services import chatlog, emojis, groups, memory
+from ..services import chatlog, emojis, groups, memory, voice
 
 log = logging.getLogger("kawaii.chat")
 router = Router(name="chat")
@@ -225,6 +225,8 @@ async def chat(m: Message, bot: Bot):
     if kind == "info":
         return await rich.send(bot, m.chat.id, info_card(out), reply_to=m.message_id,
                                thread=m.message_thread_id if m.is_topic_message else None)
+    if await voice.maybe(m, text, out):
+        return
     await emojis.reply(m, esc(out))
     now = time.monotonic()
     if random.random() < STICKER_CHANCE and now - _last_sticker.get(m.chat.id, 0) > STICKER_GAP:
