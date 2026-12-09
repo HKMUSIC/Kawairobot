@@ -140,6 +140,10 @@ async def _edge(text: str, voice: str) -> bytes:
     return await _to_ogg(mp3)
 
 
+def available() -> bool:
+    return ready() and time.time() >= _pause_until
+
+
 async def synth(text: str, voice: str = "") -> bytes | None:
     """Text -> ogg/opus bytes, or None on any problem (reason in `last_error`). Tries VOICE_FALLBACK providers next."""
     global _pause_until, last_error
