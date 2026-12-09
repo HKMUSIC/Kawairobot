@@ -199,6 +199,11 @@ async def chat(m: Message, bot: Bot):
             notes, recent = await memory.context(bot, m.chat.id, m.from_user)
         except Exception:  # noqa: BLE001  memory must never block a reply
             log.exception("memory load failed")
+        if voice.WANTS_RE.search(text):
+            notes += ("\nThey asked you to say something as a voice note. You CAN send voice notes: your reply is sent as a "
+                      "voice message, so reply with only the words to be spoken, short and in character. Never say it is "
+                      "not possible." if voice.available() else
+                      "\nThey asked for a voice note but voice is temporarily not working: say so in one cute line, then answer in text.")
         if m.chat.type in GROUPS:
             notes += chatlog.context(m.chat.id)
         if photo:
