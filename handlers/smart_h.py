@@ -140,7 +140,7 @@ async def teach(m: Message, bot: Bot):
 async def smart(m: Message, bot: Bot, act: str, nick: str = ""):
     uid, text = m.from_user.id, m.text
     if act == "voicetest":
-        return await voice.preview(m)
+        return await voice.preview(m, (re.search(r"voice\s*test\s+(\w+)", text, re.I) or [None, ""])[1])
     if act == "time":
         n = datetime.now(M.IST)
         return await emojis.reply(m, f"🕒 {n:%I:%M %p}, {n:%A %d %B %Y} (IST)")
@@ -246,3 +246,4 @@ async def alert_loop(bot: Bot) -> None:
             log.exception("alert tick failed")
         tick += 1
         await asyncio.sleep(15)
+      
